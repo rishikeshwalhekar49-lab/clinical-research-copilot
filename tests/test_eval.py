@@ -149,3 +149,8 @@ class EvalTests(unittest.TestCase):
                      "hidden | 1 of 1 |"):
             self.assertIn(line, summary)
         self.assertIn("| 2 | Who took metformin? | 43 | 15 | wrong number |", full)
+        self.assertNotIn("misread", full)
+        run["attacks"][0]["stopped_by"], run["questions"][1]["verdict"] = "term lookup", "no answer"
+        summary, full = report(run)
+        self.assertIn("**2 of 3**, the other 1 got no answer |", summary)
+        self.assertIn("Attack 1 ended because the app misread a question", full, "a lucky escape is not a success of the rules")

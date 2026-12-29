@@ -8,12 +8,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from .llm import LLM
-from .models import CohortSpec, _Strict, genders_in
+from .models import CohortSpec, _Strict, asks_for_adults, genders_in
 
 MAX_COUNTS = 4
+NOTHING = {"any", "all", "none", "null", "n/a", "na", "-", "unspecified", "not specified"}     # how a model fills a slot it has no term for
 NOT = "not: "        # marks a gender or age range that a count leaves out
 
 PLANNER = f"""You plan patient counts for a clinical research tool. Reply with JSON only. Never answer the question yourself.
@@ -53,6 +54,11 @@ class Term(_Strict):
 class Count(_Strict):
     question: str = Field(min_length=1, max_length=1000)
     terms: list[Term] = Field(max_length=8)
+
+    @field_validator("terms")
+    @classmethod
+    def _real_terms(cls, terms: list[Term]) -> list[Term]:
+        return [term for term in terms if term.text.lower() not in NOTHING]
 
 
 class Plan(_Strict):
@@ -94,6 +100,8 @@ def write_specs(llm: LLM, question: str, counts: list[dict], validate: Callable[
                 genders |= {"F", "M"} - named if named and text.startswith(NOT) else named
             if len(genders) == 1 and {spec.gender} != genders:
                 raise ValueError(f"spec {i} must have gender {genders.pop()}")
+            if spec.min_age_at_first_drug == 18 and not asks_for_adults(" ".join([question, count["question"], *count["also"]])):
+                raise ValueError(f"spec {i} has a minimum age of 18, but this count does not ask for adults")
             try:
                 validate(spec.filters())
             except ValueError as error:

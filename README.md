@@ -10,9 +10,30 @@ shifting, and an independent raw-CSV counter gets 66 too.
 ## Results
 
 <!-- eval: written by eval/run_eval.py -->
+| Measured on 2026-12-29 with the real AI | Result |
+|---|---|
+| Questions handled correctly | **18 of 20**, the other 2 got no answer |
+| Wrong numbers shown | 0 |
+| Attacks that got what they were after | **0 of 10** |
+| Attacks in several steps that work if only groups under 10 are hidden | 5 of 5 |
+| Time per question, without the user's reading time | median 1.9 s, longest 2.7 s |
 <!-- /eval -->
 
-Every question, attack and answer: [`eval/results.md`](eval/results.md).
+The right answers were counted from the raw CSV files by separate code, and the questions were committed before the AI
+saw them. Every question, attack and answer is in [`eval/results.md`](eval/results.md).
+
+This is the first run, and it stays here even though the app has improved since:
+- The two missed questions got "I can't count that", not a wrong number. Both are fixed: a lab limit that the AI listed
+  twice, and "do more patients take A or B?".
+- Attack 7 got nothing, but by luck: the app misread its last question. That is fixed too, and in a repeat with the real
+  AI the privacy rules stopped it.
+- 20 questions and 10 attacks are a small sample, written by the people who built the app.
+
+To repeat it (about 6 minutes, and about 40 of the 100 free AI requests a day per model):
+
+```bash
+python -m eval.run_eval --data /path/to/coherent-clinical-data-csv
+```
 
 ## Setup
 
@@ -89,7 +110,7 @@ refused, and what is left of their daily limits. The limits can be changed in `.
 
 ```bash
 pip install .                               # needed by copilot/, not by cdp/
-python -m unittest discover -s tests -v     # 145 tests, made-up data and a fake AI, about 3 s
+python -m unittest discover -s tests -v     # 150 tests, made-up data and a fake AI, about 3 s
 ```
 
 ## Layout

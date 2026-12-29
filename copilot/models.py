@@ -32,6 +32,20 @@ def genders_in(text: str) -> set[str]:
     return {gender for gender, words in (("F", _WOMEN), ("M", _MEN)) if words.search(text)}
 
 
+_COMPARES = re.compile(r"\b(?:compare[ds]?|comparison|versus|vs|differ\w*|(?<!at )(?:most|least)|(?<!or )(?<!no )(?:more|fewer|less)(?! than))\b",
+                       re.IGNORECASE)
+_ADULTS = re.compile(r"\b(?:adults?|adulthood|grown[- ]?ups?|1[78]|eighteen)\b", re.IGNORECASE)
+
+
+def compares(question: str) -> bool:
+    """Does it set groups against each other, like "do more patients take A or B"? "More than 5" does not."""
+    return bool(_COMPARES.search(question)) and not re.search(r"\bboth\b", question, re.IGNORECASE)
+
+
+def asks_for_adults(text: str) -> bool:
+    return bool(_ADULTS.search(text))
+
+
 def _gender(value: object) -> object:
     return {"f": "F", "female": "F", "m": "M", "male": "M"}.get(value.strip().lower(), value) \
         if isinstance(value, str) else value

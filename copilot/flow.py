@@ -29,6 +29,8 @@ from .describe import describe, exclusions, left_out
 from .guard import GuardedQueryService
 from .guardian import Guardian
 from .llm import LLM, LLMBadAnswer, LLMUnavailable
+from .models import compares
+from .vocab import KINDS, Match
 
 MAX_QUESTION = 500
 MAX_OPTIONS = 8
@@ -223,7 +225,8 @@ class Copilot:
         # Checked in code too: when an AI misses a "never", the count is of exactly the wrong patients.
         excluded = _words(" ".join([*exclusions(state["question"]),
                                     *(part for part in state["plan"]["cannot_express"] if exclusions(part))]))
-        for step in state["plan"]["steps"]:
+        steps = self._one_of_a_kind(state["question"], state["plan"]["steps"])
+        for step in steps:
             found = {}
             for term in step["terms"]:
                 if term["kind"] in ("gender", "age"):       # the Query agent reads these from the question
@@ -232,9 +235,9 @@ class Copilot:
                     problems.append(f"I can't leave patients out, so I can't count those who never had or took "
                                     f"\"{term['text']}\". Count the whole group, then the group with it, and compare.")
                     continue
-                match = self.vocabulary.match(term["kind"], term["text"])
-                if not match.codes and term["kind"] == "lab":       # "HbA1c above 7": the number is not part of the name
-                    match = self.vocabulary.match("lab", _LIMIT.sub("", term["text"]))
+                match = self._match(term)
+                if not match.codes and self._is_lab_limit(term, step["terms"]):
+                    continue
                 if not match.codes:
                     problems.append(f"I can't count by \"{term['text']}\": it is not in this dataset, or too few "
                                     f"patients have it to show anything about them.")
@@ -247,10 +250,39 @@ class Copilot:
             matches.append(list(found.values()))
         trace = list(state["trace"])
         _recorder(trace)({"agent": "vocabulary", "tool": "match_terms", "outcome": "problem" if problems else "ok",
-                          "input": [step["terms"] for step in state["plan"]["steps"]], "output": matches,
+                          "input": [step["terms"] for step in steps], "output": matches,
                           "ms": round((time.monotonic() - started) * 1000)})
         outcome = {"status": "cannot_count", "message": " ".join(dict.fromkeys(problems))} if problems else None
-        return {"trace": trace, "matches": matches, "outcome": outcome}
+        return {"trace": trace, "plan": {**state["plan"], "steps": steps}, "matches": matches, "outcome": outcome}
+
+    def _match(self, term: dict) -> Match:
+        match = self.vocabulary.match(term["kind"], term["text"])
+        if not match.codes and term["kind"] == "lab":       # "HbA1c above 7": the number is not part of the name
+            match = self.vocabulary.match("lab", _LIMIT.sub("", term["text"]))
+        return match
+
+    def _one_of_a_kind(self, question: str, steps: list[dict]) -> list[dict]:
+        """"Do more patients take A or B?" is two counts, but the Planner sometimes puts both drugs in one."""
+        if not compares(question):
+            return steps
+        split = []
+        for step in steps:
+            groups = [step]
+            for kind in KINDS:
+                rivals = {self._match(t).codes: t for t in step["terms"] if t["kind"] == kind and not t["excluded"]}
+                if len(rivals) > 1:
+                    groups = [{**group, "terms": [t for t in group["terms"] if t["kind"] != kind or t["excluded"]] + [rival]}
+                              for group in groups for rival in rivals.values()]
+            split += groups
+        return split if len(split) <= agents.MAX_COUNTS else steps
+
+    def _is_lab_limit(self, term: dict, terms: list[dict]) -> bool:
+        """Is this "condition" a lab limit, like "a blood pressure over 140", and is that lab listed as well?"""
+        if term["kind"] != "condition" or _LIMIT.sub("", term["text"]) == term["text"]:
+            return False
+        labs = [self._match(other) for other in terms if other["kind"] == "lab"]
+        said = list(self.vocabulary.mentions(term["text"]).values())
+        return len(said) == 1 and said[0].kind == "lab" and said[0].codes in [lab.codes for lab in labs]
 
     def _choose(self, state: State) -> dict:
         unsure = {(m["kind"], tuple(m["codes"])): m for found in state["matches"] for m in found if not m["sure"]}
@@ -298,7 +330,7 @@ class Copilot:
             f"filters yourself.")}}
 
     def _confirm(self, state: State) -> dict:
-        ignored = list(dict.fromkeys(state["plan"]["cannot_express"]))
+        ignored = [part for part in dict.fromkeys(state["plan"]["cannot_express"]) if part.strip(" \"'").lower() != "or"]    # see left_out
         ignored += [part for part in left_out(state["question"], state["specs"], self.vocabulary)
                     if not any(part.lower() in said.lower() for said in ignored)]
         leaves_out = [part for part in exclusions(state["question"])

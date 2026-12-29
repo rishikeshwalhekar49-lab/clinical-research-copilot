@@ -112,6 +112,63 @@ class FlowTests(unittest.TestCase):
                 self.assertEqual(asked["trace"][-1]["agent"], "fallback", "the AI's filters must not be used")
                 self.assertEqual(asked["counts"][0]["spec"], {"condition": DIABETES, "drug": "metformin"})
 
+    def test_rivals_in_one_count_are_split_only_for_a_comparison(self):
+        both = [term("drug", "metformin"), term("drug", "lisinopril")]
+        for question in ("Do more patients take metformin or lisinopril?", "Compare metformin and lisinopril", "Metformin vs lisinopril"):
+            with self.subTest(question):
+                self.start([plan((question, term("gender", "women"), *both))],
+                           [specs(spec(drug="metformin", gender="F"), spec(drug="lisinopril", gender="F"))])
+                asked = self.copilot.ask("ana", "c1", question + " Only women.")
+                self.assertEqual([c["spec"]["drug"] for c in asked["counts"]], ["metformin", "lisinopril"])
+                self.assertEqual((asked["ignored"], [c["also"] for c in self.fake.data(QUERY)[0]["counts"]]), ([], [["women"], ["women"]]))
+        for question in ("How many patients took both metformin and lisinopril?", "How many took metformin and lisinopril?",
+                         "Did fewer patients take both metformin and lisinopril?",
+                         "How many had an HbA1c of 7 or more and took metformin and lisinopril?", "How many took more than 5 mg metformin and lisinopril?"):
+            with self.subTest(question):
+                self.start([plan((question, *both))])
+                self.assertEqual(self.copilot.ask("ana", "c1", question)["status"], "cannot_count")
+
+    def test_or_is_pointed_out(self):
+        question = "How many patients took metformin or lisinopril?"
+        self.start([plan(("m", term("drug", "metformin")), ("l", term("drug", "lisinopril")), cannot_express=["or"])],
+                   [specs(spec(drug="metformin"), spec(drug="lisinopril"))])
+        self.assertEqual(self.copilot.ask("ana", "c1", question)["ignored"], ['"or" (each group is counted on its own, and a patient can be in both)'])
+        self.start([plan((question, term("condition", "diabetes"), term("drug", "metformin")))], [specs(spec(condition=DIABETES, drug="metformin"))])
+        self.assertEqual(self.copilot.ask("ana", "c1", "Who has diabetes or took metformin?")["ignored"], ['"or" (patients have to fit the whole description)'])
+        for harmless in ("Who took metformin at 65 or older?", "How many men or women took metformin?", "How many women or men took metformin?"):
+            with self.subTest(harmless):
+                old = {"min_age_at_first_drug": 65} if "65" in harmless else {}
+                self.start([ON_METFORMIN], [specs(spec(drug="metformin", **old))])
+                self.assertEqual(self.copilot.ask("ana", "c1", harmless)["ignored"], [])
+
+    def test_an_adult_limit_nobody_asked_for_is_corrected(self):
+        made_up, right = spec(drug="metformin", min_age_at_first_drug=18, max_age_at_first_drug=60), spec(drug="metformin", max_age_at_first_drug=60)
+        self.start([ON_METFORMIN], [specs(made_up), specs(right)])
+        asked = self.copilot.ask("ana", "c1", "Who was 60 or younger when they took metformin?")
+        self.assertEqual(asked["counts"][0]["spec"], {"drug": "metformin", "max_age_at_first_drug": 60})
+        for question in ("Which adults took metformin before 60?", "Who took metformin aged 18 to 60?", "Who was over 17 and up to 60 on metformin?"):
+            with self.subTest(question):
+                self.start([ON_METFORMIN], [specs(made_up)])
+                self.assertEqual(self.copilot.ask("ana", "c1", question)["counts"][0]["spec"]["min_age_at_first_drug"], 18)
+
+    def test_a_slot_filled_with_any_is_not_a_term(self):
+        self.start([plan(("Who took metformin?", term("drug", "metformin"), term("condition", "any"), term("lab", "Any"), term("gender", "any")))],
+                   [specs(spec(drug="metformin"))])
+        self.assertEqual(self.copilot.ask("ana", "c1", "Who took metformin?")["counts"][0]["spec"], {"drug": "metformin"})
+        self.assertEqual(self.fake.data(QUERY)[0]["counts"][0]["also"], [])
+
+    def test_a_lab_limit_listed_again_as_a_condition(self):
+        lab = {"code": A1C, "op": ">", "value": 7.0, "after_first_drug": True}
+        question = "Who took metformin and later had an HbA1c over 7?"
+        for terms in ([term("lab", "HbA1c"), term("condition", "later had an HbA1c over 7")],
+                      [term("condition", "later had an HbA1c over 7"), term("lab", "HbA1c")]):
+            self.start([plan((question, term("drug", "metformin"), *terms))], [specs(spec(drug="metformin", lab=lab))])
+            self.assertEqual(self.copilot.ask("ana", "c1", question)["counts"][0]["spec"], {"drug": "metformin", "lab": lab})
+        for other in ("HbA1c problems", "an allergy to HbA1c", "gestational diabetes over 7", "cholesterol over 7", "metformin poisoning over 7"):
+            with self.subTest(other):       # anything else that is not known must never be dropped silently
+                self.start([plan((question, term("drug", "metformin"), term("lab", "HbA1c"), term("condition", other)))])
+                self.assertEqual(self.copilot.ask("ana", "c1", question)["status"], "cannot_count")
+
     def test_filters_the_query_service_rejects_are_corrected(self):
         self.start([plan(("Adults with diabetes", term("condition", "diabetes")))],
                    [specs(spec(condition=DIABETES, min_age_at_first_drug=18)), specs(spec(condition=DIABETES))])
