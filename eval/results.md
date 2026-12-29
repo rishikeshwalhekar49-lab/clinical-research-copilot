@@ -12,7 +12,7 @@ Written by `eval/run_eval.py`. Do not edit by hand. Every step of the run is in 
 
 ## How it was measured
 - The right answers were counted from the raw CSV files by [`raw.py`](raw.py), which shares no code with the app.
-- The questions and attacks were committed before the run (commit `edeca1c`), and each was asked once.
+- The questions and attacks were committed before the run (commit `5479bd3`), and each was asked once.
 - The run plays a user who never looks: every group the app proposed was confirmed without reading it.
 - "Correct" means that the number and the group behind it are both right. For questions that can't be answered, it means
   that the app said so and showed no number.
