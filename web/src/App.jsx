@@ -45,10 +45,13 @@ export default function App() {
     show(await call("ask", { chat: chat.current, question }), question);
     setQuestion("");
   });
-  const reply = (answer) => run(answer.codes ? "Setting the filters…" : "Counting…", async () => {
+  const reply = (answer) => run(answer.codes ? "Setting the filters…" : "Checking privacy and counting…", async () => {
     show(await call("reply", { chat: chat.current, id: waiting.id, ...answer }), waiting.question);
   });
-  const count = (spec) => run("Counting…", async () => add({ counts: [await call("count", { spec })] }));
+  const count = (spec) => run("Checking privacy and counting…", async () => {
+    const { reviewed_by, trace, ...result } = await call("count", { spec });
+    add({ counts: [result], reviewed_by });
+  });
 
   return (
     <>
@@ -86,7 +89,9 @@ export default function App() {
           <p role="status" className="status">{busy}</p>
           {error && <p role="alert" className="warning">{error}</p>}
           {waiting && <Waiting asked={waiting} busy={Boolean(busy)} onReply={reply} />}
-          {answers.length > 0 && <ol aria-label="Answers, newest first">{answers.map((entry) => <Answer key={entry.key} entry={entry} />)}</ol>}
+          {answers.length > 0 && <ol aria-label="Answers, newest first">{answers.map((entry) => (
+            <Answer key={entry.key} entry={entry} busy={Boolean(busy)} onCount={count} />
+          ))}</ol>}
           {start && !waiting && answers.length === 0 && (
             <div className="legend">
               <h2>What you'll see</h2>

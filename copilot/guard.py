@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from cdp.query import K_MIN, QueryError, QueryService, refusal
+from cdp.query import K_MIN, QueryError, QueryService, refusal, spec_key
 
 from .audit import AuditLimit, isolates_small_group
 from .guard_state import GuardState, store_fingerprint
@@ -43,6 +43,24 @@ class GuardedQueryService(QueryService):
         if problem := self.vocabulary.problem(spec):
             raise QueryError(problem)
         return spec
+
+    def check(self, spec: dict, client: str = "default") -> dict:
+        return self._vetoed(spec, client) or super().check(spec, client)
+
+    def count(self, spec: dict, client: str = "default") -> dict:
+        return self._vetoed(spec, client) or super().count(spec, client)
+
+    def veto(self, spec: dict, client: str, reason: str) -> dict:
+        """Refuse a question to this user from now on, however it is asked again. There is no way to undo it."""
+        self.state.veto(client, spec_key(self.validate(spec)), reason)
+        return refusal("guardian", reason)
+
+    def _vetoed(self, spec, client) -> dict | None:
+        try:
+            reason = self.state.vetoed(client, spec_key(self.validate(spec)))
+        except QueryError:
+            return None         # the rules report what is wrong with it
+        return refusal("guardian", f"this count was refused to you earlier: {reason}") if reason else None
 
     def _exclusive(self):
         return self.state.exclusive()

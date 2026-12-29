@@ -1,6 +1,7 @@
 """The LangGraph flow for one question:
 
-plan (AI) -> look up terms -> [ask the user which term] -> write filters (AI) -> ask the user to confirm -> count
+plan (AI) -> look up terms -> [ask the user which term] -> write filters (AI) -> ask the user to confirm
+-> Guardian review (rules, then AI) -> count
 
 Nothing is counted before the user confirms, and what runs is exactly what was shown to them.
 """
@@ -21,6 +22,7 @@ from cdp.query import QueryError
 from . import agents
 from .describe import describe, left_out
 from .guard import GuardedQueryService
+from .guardian import Guardian
 from .llm import LLM, LLMBadAnswer, LLMUnavailable
 
 MAX_QUESTION = 500
@@ -40,6 +42,7 @@ class State(TypedDict, total=False):
     matches: list[list[dict]]   # per count: {"text", "kind", "codes", "sure"}
     specs: list[dict]
     labels: list[str | None]    # None once the user has edited that count
+    review: dict | None         # see Guardian.review
     outcome: dict | None
     trace: list[dict]
 
@@ -59,11 +62,13 @@ class Busy(UserError):
 class Copilot:
     def __init__(self, service: GuardedQueryService, llm: LLM, checkpointer=None):
         self.service, self.llm, self.vocabulary = service, llm, service.vocabulary
+        self.guardian = Guardian(service, llm)
         self._busy: set[str] = set()
         self._lock = threading.Lock()
         graph = StateGraph(State)
-        steps = [self._plan, self._look_up, self._choose, self._write_filters, self._confirm, self._count]
-        names = ["plan_question", "look_up", "choose", "write_filters", "confirm", "count"]
+        steps = [self._plan, self._look_up, self._choose, self._write_filters, self._confirm, self._review,
+                 self._count]
+        names = ["plan_question", "look_up", "choose", "write_filters", "confirm", "review", "count"]
         for name, step in zip(names, steps):
             graph.add_node(name, step)
         graph.add_edge(START, names[0])
@@ -80,7 +85,7 @@ class Copilot:
             raise UserError(f"Write a question of up to {MAX_QUESTION} characters.")
         with self._one_at_a_time(user, chat):
             return self._run(user, chat, {"user": user, "question": question, "plan": None, "matches": [],
-                                          "specs": [], "labels": [], "outcome": None, "trace": []})
+                                          "specs": [], "labels": [], "review": None, "outcome": None, "trace": []})
 
     def reply(self, user: str, chat: str, waiting_id: str, answer: dict) -> dict:
         """Answer the waiting question: {"codes": [...]}, {"run": True}, {"run": True, "specs": [...]} or {"cancel": True}."""
@@ -91,12 +96,29 @@ class Copilot:
             return self._run(user, chat, Command(resume=self._checked(waiting[0].value, answer)))
 
     def count(self, user: str, spec: dict) -> dict:
-        """Count one group from the plain form, without any AI."""
+        """Count one group from the plain form. Works without AI; when the AI is up, the Guardian reviews this too."""
         try:
             spec = self.service.validate(spec)
         except QueryError as error:
             raise UserError(str(error)) from None
-        return {"cohort": describe(spec, self.vocabulary), "spec": spec, **self.service.count(spec, user)}
+        trace: list[dict] = []
+        review = self.guardian.review(user, [spec], None, trace.append)
+        return {**self._decide(user, [spec], review, trace.append)[0], "reviewed_by": review["by"], "trace": trace}
+
+    def _decide(self, user: str, specs: list[dict], review: dict, record) -> list[dict]:
+        """Refuse what the review refused, count the rest, then look for alternatives to whatever was refused."""
+        results = []
+        for spec, refused in zip(specs, review["refusals"]):
+            started, result = time.monotonic(), refused
+            if not refused:
+                result = self.service.count(spec, user)
+                record({"agent": "query_service", "outcome": "ok" if result["ok"] else result["code"], "input": spec,
+                        "output": result, "ms": round((time.monotonic() - started) * 1000)})
+            results.append({"cohort": describe(spec, self.vocabulary), "spec": spec, **result})
+        for result in results:
+            if not result["ok"]:
+                result["suggestions"] = self.guardian.suggest(user, result["spec"], result)
+        return results
 
     def _checked(self, asked: dict, answer: dict) -> dict:
         """The user's reply, reduced to what the waiting step expects."""
@@ -214,15 +236,16 @@ class Copilot:
                   for step, old, new in zip(state["plan"]["steps"], state["specs"], answer["specs"])]
         return {"specs": answer["specs"], "labels": labels}
 
+    def _review(self, state: State) -> dict:
+        trace = list(state["trace"])
+        review = self.guardian.review(state["user"], state["specs"], state["question"], trace.append)
+        return {"trace": trace, "review": review}
+
     def _count(self, state: State) -> dict:
-        trace, counts = list(state["trace"]), []
-        for label, spec in zip(state["labels"], state["specs"]):
-            started, cohort = time.monotonic(), describe(spec, self.vocabulary)
-            result = self.service.count(spec, state["user"])
-            counts.append({"label": label or cohort, "cohort": cohort, "spec": spec, **result})
-            trace.append({"agent": "query_service", "outcome": "ok" if result["ok"] else result["code"], "input": spec,
-                          "output": result, "ms": round((time.monotonic() - started) * 1000)})
-        return {"trace": trace, "outcome": {"status": "answered", "counts": counts},
+        trace = list(state["trace"])
+        results = self._decide(state["user"], state["specs"], state["review"], trace.append)
+        counts = [{"label": label or result["cohort"], **result} for label, result in zip(state["labels"], results)]
+        return {"trace": trace, "outcome": {"status": "answered", "counts": counts, "reviewed_by": state["review"]["by"]},
                 "earlier": [*state.get("earlier", []), *(c["cohort"] for c in counts)][-EARLIER:]}
 
 

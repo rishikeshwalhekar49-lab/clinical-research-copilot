@@ -75,7 +75,7 @@ Questions in your own words need a Groq key in `.env` (copy `.env.example`). The
 
 ```bash
 pip install .                               # needed by copilot/, not by cdp/
-python -m unittest discover -s tests -v     # 83 tests, made-up data and a fake AI, about 2 s
+python -m unittest discover -s tests -v     # 101 tests, made-up data and a fake AI, about 3 s
 ```
 
 ## Layout
@@ -99,7 +99,8 @@ copilot/synonyms.py     everyday words and brand names for vocabulary terms
 copilot/llm.py          one checked JSON answer from a model, with retries and a fallback model
 copilot/agents.py       the Planner and the Query agent: prompts, schemas and checks
 copilot/describe.py     a filter spec in words, and what a question asked that it leaves out
-copilot/flow.py         the LangGraph flow: plan, look up terms, write filters, confirm, count
+copilot/guardian.py     the Privacy Guardian: rules, then an AI that can only object; safer alternatives
+copilot/flow.py         the LangGraph flow: plan, look up terms, write filters, confirm, review, count
 copilot/serving.py      builds the small store the website uses, without anything counting does not need
 copilot/api.py          the web API and the signed user cookie
 copilot/server.py       starts the website

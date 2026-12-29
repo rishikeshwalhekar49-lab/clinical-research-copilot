@@ -53,21 +53,22 @@ class LLM:
                                     .split(",") if m.strip()] for agent, default in MODELS.items()})
 
     def ask(self, agent: str, instructions: str, data: dict, schema: type[T],
-            check: Callable[[T], None] = lambda answer: None, record: Callable[[dict], None] = lambda event: None) -> T:
+            check: Callable[[T], None] = lambda answer: None, record: Callable[[dict], None] = lambda event: None,
+            within: float = TOTAL_TIMEOUT) -> T:
         """`data` goes in as JSON, apart from the instructions. `check` raises ValueError to reject an answer.
-        `record` gets one event per attempt, for the trace."""
+        `record` gets one event per attempt, for the trace. `within` limits the seconds for all attempts together."""
         if self.client is None:
             raise LLMUnavailable("no AI key is configured")
         first = [{"role": "system", "content": instructions},
                  {"role": "user", "content": json.dumps(data, ensure_ascii=False)}]
         messages, models = first, list(self.models[agent])
-        deadline, tries, mistakes = self._clock() + TOTAL_TIMEOUT, 0, 0
+        deadline, tries, mistakes = self._clock() + within, 0, 0
         while models and (left := deadline - self._clock()) > 1:
             started, text = self._clock(), ""
             event = {"agent": agent, "model": models[0], "input": data, "outcome": "ok"}
             wait = None
             try:
-                text = self._call(models[0], messages, schema, min(left, CALL_TIMEOUT), event)
+                text = self._call(models[0], messages, schema, min(left, CALL_TIMEOUT, within * 0.6), event)
                 answer = schema.model_validate_json(text)
                 check(answer)
                 event["output"] = answer.model_dump(exclude_none=True)

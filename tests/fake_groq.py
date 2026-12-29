@@ -6,7 +6,7 @@ import openai
 
 from copilot.llm import LLM
 
-PLANNER, QUERY, FALLBACK = "small", "big", "spare"
+PLANNER, QUERY, GUARDIAN, FALLBACK = "small", "big", "guard", "spare"
 
 
 def error(status, message="error", **headers):
@@ -31,7 +31,8 @@ class FakeGroq:
         self.requests, self.slept, self.now = [], [], 0.0
         client = openai.OpenAI(api_key="fake", base_url="http://groq.test/v1", max_retries=0,
                                http_client=httpx2.Client(transport=httpx2.MockTransport(self._handle)))
-        self.llm = LLM(client, {"planner": [PLANNER, FALLBACK], "query": [QUERY, FALLBACK]},
+        self.llm = LLM(client, {"planner": [PLANNER, FALLBACK], "query": [QUERY, FALLBACK],
+                                "guardian": [GUARDIAN, FALLBACK]},
                        sleep=self._sleep, clock=lambda: self.now)
 
     def _sleep(self, seconds):
@@ -42,6 +43,9 @@ class FakeGroq:
         body = json.loads(request.content)
         self.requests.append(body)
         queue = self.replies.get(body["model"])
+        if body["model"] == GUARDIAN and queue is None:
+            groups = json.loads(body["messages"][1]["content"])["groups"]
+            return says({"verdicts": [{"why": "research", "concern": "none"}] * len(groups)})
         if not queue:
             raise AssertionError(f"unexpected call to {body['model']}")
         reply = queue.pop(0)
@@ -52,6 +56,6 @@ class FakeGroq:
             raise reply
         return reply
 
-    def data(self, i):
-        """What request i sent as its data."""
-        return json.loads(self.requests[i]["messages"][1]["content"])
+    def data(self, model):
+        """What each request to this model sent as its data."""
+        return [json.loads(body["messages"][1]["content"]) for body in self.requests if body["model"] == model]

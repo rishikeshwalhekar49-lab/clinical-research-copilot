@@ -8,7 +8,7 @@ from copilot.flow import Copilot, NotWaiting
 from copilot.guard import GuardedQueryService
 from copilot.vocab import Vocabulary
 from tests.clinic import DIABETES, HYPERTENSION, build_store
-from tests.fake_groq import FakeGroq, error, says
+from tests.fake_groq import PLANNER, FakeGroq, error, says
 
 A1C = "4548-4"
 QUESTION = "How many adults with diabetes who started metformin later had an HbA1c above 5.7%?"
@@ -69,7 +69,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.answered("ana"), 0, "nothing may be counted before the user confirms")
         done = self.copilot.reply("ana", "c1", asked["id"], {"run": True})
         self.assertEqual((done["status"], done["counts"][0]["count"]), ("answered", 43))
-        self.assertEqual([e["agent"] for e in done["trace"]], ["planner", "vocabulary", "query", "query_service"])
+        self.assertEqual([e["agent"] for e in done["trace"]], ["planner", "vocabulary", "query", "rules", "guardian", "query_service"])
 
     def test_the_ai_never_sees_counts_or_refusals(self):
         follow_up = plan(("Women who took metformin", term("drug", "metformin")))
@@ -79,7 +79,7 @@ class FlowTests(unittest.TestCase):
             asked = self.copilot.ask("ana", "c1", question)
             done = self.copilot.reply("ana", "c1", asked["id"], {"run": True})
             self.assertEqual(done["counts"][0]["ok"], ok)
-        self.assertEqual(self.fake.data(2)["earlier_counts"], ["Patients who took metformin"])
+        self.assertEqual(self.fake.data(PLANNER)[1]["earlier_counts"], ["Patients who took metformin"])
         sent = json.dumps(self.fake.requests)
         for secret in ("43", "too_close", "refused", "fewer than 10"):
             self.assertNotIn(secret, sent)

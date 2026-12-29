@@ -23,6 +23,13 @@ CREATE TABLE IF NOT EXISTS answered (
     cohort      BLOB NOT NULL      -- 6 bytes per patient hash
 );
 CREATE INDEX IF NOT EXISTS ix_answered_user ON answered(user_id);
+CREATE TABLE IF NOT EXISTS vetoed (
+    user_id     TEXT NOT NULL,
+    spec_key    TEXT NOT NULL,
+    vetoed_at   TEXT NOT NULL,
+    reason      TEXT NOT NULL,
+    PRIMARY KEY (user_id, spec_key)
+);
 """
 HASH_BYTES = 6
 
@@ -64,10 +71,27 @@ class GuardState:
         rows = self._db.execute("SELECT cohort, spec FROM answered WHERE user_id = ? ORDER BY id", (user,)).fetchall()
         return [(_unpack(cohort), json.loads(spec)) for cohort, spec in rows]
 
+    def asked(self, user: str) -> list[dict]:
+        """The filters this user got a count for, oldest first."""
+        rows = self._db.execute("SELECT spec FROM answered WHERE user_id = ? ORDER BY id", (user,))
+        return [json.loads(spec) for (spec,) in rows.fetchall()]
+
+    def veto(self, user: str, key: str, reason: str) -> None:
+        with self.exclusive():
+            self._db.execute("INSERT OR IGNORE INTO vetoed VALUES (?, ?, ?, ?)", (user, key, _now(), reason))
+
+    def vetoed(self, user: str, key: str) -> str | None:
+        """Why the Guardian refused this question to this user before, if it did."""
+        row = self._db.execute("SELECT reason FROM vetoed WHERE user_id = ? AND spec_key = ?", (user, key)).fetchone()
+        return row and row[0]
+
     def remember(self, user: str, cohort: frozenset, spec: dict) -> None:
-        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         self._db.execute("INSERT INTO answered (user_id, answered_at, spec, cohort) VALUES (?, ?, ?, ?)",
-                         (user, now, json.dumps(spec, sort_keys=True), _pack(cohort)))
+                         (user, _now(), json.dumps(spec, sort_keys=True), _pack(cohort)))
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def _pack(cohort: frozenset) -> bytes:
