@@ -7,6 +7,13 @@ never a count under 10).
 **Research question answer: 66 patients.** The pipeline gets the same number with and without date
 shifting, and an independent raw-CSV counter gets 66 too.
 
+## Results
+
+<!-- eval: written by eval/run_eval.py -->
+<!-- /eval -->
+
+Every question, attack and answer: [`eval/results.md`](eval/results.md).
+
 ## Setup
 
 Requires **Python 3.9+** and nothing else (standard library only: `csv`, `sqlite3`, `hmac`, `http.server`).
@@ -82,7 +89,7 @@ refused, and what is left of their daily limits. The limits can be changed in `.
 
 ```bash
 pip install .                               # needed by copilot/, not by cdp/
-python -m unittest discover -s tests -v     # 137 tests, made-up data and a fake AI, about 3 s
+python -m unittest discover -s tests -v     # 145 tests, made-up data and a fake AI, about 3 s
 ```
 
 ## Layout
@@ -113,6 +120,12 @@ copilot/flow.py         the LangGraph flow: plan, look up terms, write filters, 
 copilot/serving.py      builds the small store the website uses, without anything counting does not need
 copilot/api.py          the web API: live steps as server-sent events, and the signed user cookie
 copilot/server.py       starts the website
+
+eval/questions.json     20 questions and the groups they mean
+eval/attacks.json       10 attacks on the privacy rules, half of them in several steps
+eval/raw.py             counts patients straight from the raw CSV files, to check the app against
+eval/run_eval.py        asks the real app and writes eval/results.md and the table above
+
 web/                    the page (Vite + React): the chat, the live steps, the filter form and the privacy history
 ```
 

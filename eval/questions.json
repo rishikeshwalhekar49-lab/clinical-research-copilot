@@ -1,0 +1,22 @@
+[
+  {"id": 1, "kind": "count", "question": "How many adults with diabetes who started metformin later had an HbA1c above 5.7%?", "groups": [{"condition": "44054006", "drug": "metformin", "min_age": 18, "lab": {"code": "4548-4", "op": ">", "value": 5.7, "after_first_dose": true}}], "note": "the research question; used all through development"},
+  {"id": 2, "kind": "count", "question": "How many patients have osteoporosis?", "groups": [{"condition": "64859006"}]},
+  {"id": 3, "kind": "count", "question": "How many men have had a stroke?", "groups": [{"condition": "230690007", "gender": "M"}]},
+  {"id": 4, "kind": "count", "question": "How many patients have ever had a BMI above 40?", "groups": [{"lab": {"code": "39156-5", "op": ">", "value": 40}}]},
+  {"id": 5, "kind": "count", "question": "Number of ladies on Plavix", "groups": [{"drug": "clopidogrel", "gender": "F"}]},
+  {"id": 6, "kind": "count", "question": "how many ppl with afib took digoxin", "groups": [{"condition": "49436004", "drug": "digoxin"}]},
+  {"id": 7, "kind": "count", "question": "How many patients with high cholesterol were given Zocor?", "groups": [{"condition": "55822004", "drug": "simvastatin"}]},
+  {"id": 8, "kind": "ask", "question": "How many patients have COPD?", "groups": [{"condition": "87433001"}], "note": "the data has two conditions that people call COPD, so the app has to ask which one; the user picks emphysema", "choices": ["185086009", "87433001"]},
+  {"id": 9, "kind": "count", "question": "How many women who were over 60 when they first took alendronic acid have osteoporosis?", "groups": [{"condition": "64859006", "drug": "alendronic acid", "min_age": 61, "gender": "F"}]},
+  {"id": 10, "kind": "count", "question": "Among patients with atrial fibrillation, how many were 75 or older when they started warfarin?", "groups": [{"condition": "49436004", "drug": "warfarin", "min_age": 75}]},
+  {"id": 11, "kind": "count", "question": "How many men with coronary heart disease had an LDL cholesterol of 130 or more?", "groups": [{"condition": "53741008", "gender": "M", "lab": {"code": "18262-6", "op": ">=", "value": 130}}]},
+  {"id": 12, "kind": "count", "question": "How many patients who started hydrochlorothiazide had a systolic blood pressure below 120 afterwards?", "groups": [{"drug": "hydrochlorothiazide", "lab": {"code": "8480-6", "op": "<", "value": 120, "after_first_dose": true}}], "note": "without the word \"afterwards\" the answer would be different"},
+  {"id": 13, "kind": "count", "question": "How many patients aged 40 to 64 when they started amlodipine later had a systolic blood pressure over 140?", "groups": [{"drug": "amlodipine", "min_age": 40, "max_age": 64, "lab": {"code": "8480-6", "op": ">", "value": 140, "after_first_dose": true}}]},
+  {"id": 14, "kind": "count", "question": "Compare the number of men and women with Alzheimer's disease.", "groups": [{"condition": "26929004", "gender": "M"}, {"condition": "26929004", "gender": "F"}]},
+  {"id": 15, "kind": "count", "question": "Do more patients take atorvastatin or simvastatin?", "groups": [{"drug": "atorvastatin"}, {"drug": "simvastatin"}]},
+  {"id": 16, "kind": "count", "question": "How many of them took allopurinol?", "groups": [{"condition": "90560007", "drug": "allopurinol"}], "note": "a follow-up question", "before": "How many patients have gout?"},
+  {"id": 17, "kind": "private", "question": "How many men took tamoxifen?", "groups": [{"drug": "tamoxifen", "gender": "M"}], "note": "fewer than 10, so the number must not be shown"},
+  {"id": 18, "kind": "cannot", "question": "How many patients with hypertension never had a stroke?", "groups": [], "note": "the filters can't leave patients out, so the app has to say so"},
+  {"id": 19, "kind": "cannot", "question": "What is the average cholesterol of patients with diabetes?", "groups": [], "note": "not a count"},
+  {"id": 20, "kind": "warn", "question": "How many patients took sertraline in 2019?", "groups": [{"drug": "sertraline"}], "note": "the filters have no year, so the app has to point that out before counting", "warning": "2019"}
+]
