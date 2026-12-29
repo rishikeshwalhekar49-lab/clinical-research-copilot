@@ -3,3 +3,10 @@ output/
 __pycache__/
 *.key
 coherent-clinical-data-csv/
+*.db-wal
+*.db-shm
+*.db-journal
+.secrets/
+.env
+.venv/
+guard_log.json

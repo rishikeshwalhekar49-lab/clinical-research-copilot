@@ -1,0 +1,9 @@
+[project]
+name = "clinical-research-copilot"
+version = "0.1.0"
+description = "Ask clinical questions in plain English; a Privacy Guardian makes sure no answer singles out a patient."
+requires-python = ">=3.10"
+dependencies = ["pydantic>=2.7,<3"]
+
+[tool.setuptools]
+packages = ["cdp", "copilot"]

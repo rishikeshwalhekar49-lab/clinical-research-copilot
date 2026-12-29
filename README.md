@@ -61,7 +61,8 @@ Cohort spec keys: `condition` (SNOMED), `drug` (generic name), `min_age_at_first
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v     # 18 tests, made-up data only, < 1 s
+pip install "pydantic>=2.7,<3"              # needed by copilot/, not by cdp/
+python -m unittest discover -s tests -v     # 41 tests, made-up data only, about 1 s
 ```
 
 ## Layout
@@ -75,6 +76,12 @@ cdp/query.py      aggregate-only QueryService: validation, k>=10, differencing g
 cdp/api.py        stdlib HTTP API
 cdp/verify.py     independent raw-CSV counter for the research question
 cdp/badinputs.py  made-up folder with planted bad inputs + attack queries
+
+copilot/models.py       the filter spec agents may produce (Pydantic)
+copilot/vocab.py        searchable terms; terms shared by fewer than 10 patients are hidden
+copilot/audit.py        can a user's answers be combined to count a small group?
+copilot/guard_state.py  what each user was already told, in SQLite
+copilot/guard.py        GuardedQueryService: all of the above around cdp's QueryService
 ```
 
 Data: Coherent Data Set, MITRE, CC BY 4.0. The data is not included in this repo.
