@@ -24,6 +24,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as WebError
 
 from .flow import Busy, Copilot, NotWaiting, UserError
+from .guard_state import HistoryDown
 from .vocab import KINDS
 
 COOKIE = "copilot_user"
@@ -109,7 +110,9 @@ def stream(work: Callable[[Callable[[dict], None]], dict]) -> StreamingResponse:
     def run() -> None:
         try:
             messages.put({"result": work(lambda event: messages.put({"event": event}))})
-        except UserError as error:
+        except (UserError, HistoryDown) as error:
+            if isinstance(error, HistoryDown):
+                log.error("the history can't be reached: %s", error.__cause__)
             messages.put({"error": str(error), "raise": error})
         except Exception as error:       # the details go to the server log only
             log.exception("a request failed")
@@ -148,6 +151,10 @@ def create_app(copilot: Copilot, secret: bytes, page: Path | str | None = None, 
     @app.exception_handler(UserError)
     def user_error(_: Request, error: UserError) -> JSONResponse:
         return JSONResponse({"message": str(error)}, 410 if isinstance(error, NotWaiting) else 409 if isinstance(error, Busy) else 422)
+
+    @app.exception_handler(HistoryDown)
+    def history_down(_: Request, error: HistoryDown) -> JSONResponse:
+        return JSONResponse({"message": str(error)}, 503)
 
     @app.exception_handler(WebError)
     def web_error(_: Request, error: WebError) -> JSONResponse:

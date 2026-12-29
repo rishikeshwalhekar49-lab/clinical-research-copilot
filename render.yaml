@@ -1,18 +1,30 @@
-# Render start-up settings. Not deployed yet. Still missing before it can go online:
-# loading the store at start-up, and saving the guard history outside Render's disk, which is wiped at every restart.
+# Start-up settings for Render's free plan: the website, and a small database for what must outlive a restart
+# (copilot/online.py). Render deletes a free database some time after its 30 days are over.
+# How to put it online: see "Going online" in README.md.
+databases:
+  - name: copilot-db
+    plan: free
+    region: oregon
+    ipAllowList: []             # only the website can reach it; add your own address for the upload, then remove it
+
 services:
   - type: web
     name: clinical-research-copilot
     runtime: python
     plan: free
-    buildCommand: pip install . && cd web && npm ci && npm run build
+    region: oregon              # must be the same as the database
+    buildCommand: pip install -r requirements.lock && cd web && npm ci && npm run build
     startCommand: python -m copilot.server
     healthCheckPath: /api/health
-    autoDeploy: false
+    autoDeployTrigger: "off"    # a push to GitHub changes nothing online until someone presses Deploy
     envVars:
       - key: NODE_VERSION
         value: "24"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: copilot-db
+          property: connectionString
       - key: SESSION_SECRET
         generateValue: true
       - key: GROQ_API_KEY
-        sync: false
+        sync: false             # Render asks for it; it is never in this repo

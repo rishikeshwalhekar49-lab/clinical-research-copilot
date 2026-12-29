@@ -106,12 +106,36 @@ If the AI is down or a visitor has used up their daily AI questions, a word matc
 and the page lists every word it did not use. The privacy history page shows each visitor everything they were told or
 refused, and what is left of their daily limits. The limits can be changed in `.env`.
 
+## Going online (Render, free plan)
+
+Render wipes the disk of a free website at every restart. So the patient store and the privacy history are kept in a free
+Postgres database next to it, and an answer is shown only after it has been saved there (`copilot/online.py`).
+
+1. Push this repo to GitHub. The data, keys and databases are git-ignored and stay on your computer.
+2. In Render: New, Blueprint, choose the repo. `render.yaml` sets up the website and the database. Render asks for
+   `GROQ_API_KEY`; it creates the other secrets itself.
+3. The first start stops with "the database holds no patient store yet". Upload the store from your computer:
+   - in Render, open `copilot-db`, Info, Networking, and allow your own IP address
+   - copy the External Database URL, run `python -m copilot.online` and paste it (it stays hidden)
+   - remove your IP address again
+4. Open the website in Render and choose Manual Deploy.
+
+Good to know:
+- After 15 minutes without visitors the site goes to sleep. The next visitor waits about a minute.
+- **The free database stops working 30 days after it was created**, and the site with it.
+- If the database can't be reached, nothing is counted and the page says why.
+- `requirements.lock` pins the exact package versions that were tested. After changing `pyproject.toml`, run the command
+  at the top of that file with `-o requirements.lock`.
+
 ## Tests
 
 ```bash
 pip install .                               # needed by copilot/, not by cdp/
-python -m unittest discover -s tests -v     # 150 tests, made-up data and a fake AI, about 3 s
+python -m unittest discover -s tests -v     # 177 tests, made-up data and a fake AI, about 4 s
 ```
+
+15 of them need a real Postgres and are skipped without one. Name an empty test database (its tables are deleted):
+`TEST_DATABASE_URL=postgresql://...`
 
 ## Layout
 
@@ -140,7 +164,9 @@ copilot/guardian.py     the Privacy Guardian: rules, then an AI that can only ob
 copilot/flow.py         the LangGraph flow: plan, look up terms, write filters, confirm, review, count
 copilot/serving.py      builds the small store the website uses, without anything counting does not need
 copilot/api.py          the web API: live steps as server-sent events, and the signed user cookie
+copilot/online.py       keeps the store and the history in Postgres when the server's own disk does not last
 copilot/server.py       starts the website
+render.yaml             start-up settings for Render
 
 eval/questions.json     20 questions and the groups they mean
 eval/attacks.json       10 attacks on the privacy rules, half of them in several steps

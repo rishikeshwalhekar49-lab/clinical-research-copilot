@@ -20,12 +20,12 @@ from .vocab import Vocabulary
 
 class GuardedQueryService(QueryService):
     def __init__(self, db_path: Path | str, state_path: Path | str, k: int = K_MIN,
-                 limits: Limits = Limits()):
+                 limits: Limits = Limits(), log=None):
         super().__init__(db_path, k=k, audit=False)
         self.limits = limits
         try:
             self.vocabulary = Vocabulary.from_store(self.db, k)
-            self.state = GuardState(state_path, store_fingerprint(self.db))
+            self.state = GuardState(state_path, store_fingerprint(self.db), log)
         except BaseException:
             super().close()
             raise

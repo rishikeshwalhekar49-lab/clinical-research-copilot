@@ -46,8 +46,27 @@ CREATE TABLE IF NOT EXISTS decisions (
 );
 CREATE TABLE IF NOT EXISTS ai_uses (user_id TEXT NOT NULL, used_at TEXT NOT NULL);
 """
+# Every way the history can change. By name, so that online.GuardLog can save a change and repeat it after a restart.
+CHANGES = {
+    "store": "INSERT OR IGNORE INTO meta VALUES ('store', ?)",
+    "answered": "INSERT INTO answered (user_id, answered_at, spec, cohort) VALUES (?, ?, ?, ?)",
+    "vetoed": "INSERT OR IGNORE INTO vetoed VALUES (?, ?, ?, ?)",
+    "decided": "INSERT OR IGNORE INTO decisions (user_id, decided_at, spec, outcome, count, reason, checked_by) "
+               "VALUES (?, ?, ?, ?, ?, ?, ?)",
+    "ai_used": "INSERT INTO ai_uses VALUES (?, ?)",
+    "ai_given_back": "DELETE FROM ai_uses WHERE rowid = (SELECT MAX(rowid) FROM ai_uses WHERE user_id = ?)",
+    "ai_expired": "DELETE FROM ai_uses WHERE used_at <= ?",
+}
 HASH_BYTES = 6
 DAY = timedelta(days=1)
+
+
+class HistoryDown(RuntimeError):
+    """The history can't be read or saved. The message is safe to show."""
+
+    def __init__(self):
+        super().__init__("Your privacy history can't be reached right now, and without it nothing is counted. "
+                         "Try again in a minute.")
 
 
 def store_fingerprint(store: sqlite3.Connection) -> str:
@@ -58,18 +77,23 @@ def store_fingerprint(store: sqlite3.Connection) -> str:
 
 
 class GuardState:
-    def __init__(self, path: Path | str, fingerprint: str):
+    def __init__(self, path: Path | str, fingerprint: str, log=None):
+        """With a log (see online.GuardLog), the file is only a working copy: use ":memory:"."""
+        self._log, self._seen, self._new = log, 0, []
         self._lock = threading.RLock()
         self._db = sqlite3.connect(path, timeout=30, check_same_thread=False, isolation_level=None)
         self._db.executescript(SCHEMA)
-        self._db.execute("INSERT OR IGNORE INTO meta VALUES ('store', ?)", (fingerprint,))
+        with self.exclusive():
+            self._change("store", fingerprint)
         if self._db.execute("SELECT value FROM meta WHERE key = 'store'").fetchone()[0] != fingerprint:
-            self._db.close()
+            self.close()
             # With other pseudonyms every old cohort would look unrelated, and the guard would pass anything.
             raise RuntimeError(f"{path} belongs to a different patient store (was the secret key changed?)")
 
     def close(self) -> None:
         self._db.close()
+        if self._log:
+            self._log.close()
 
     @contextmanager
     def exclusive(self):
@@ -80,12 +104,26 @@ class GuardState:
                 yield
                 return
             self._db.execute("BEGIN IMMEDIATE")
+            self._new, seen = [], self._seen
             try:
+                if self._log:
+                    for seen, name, values in self._log.begin(seen):
+                        self._db.execute(CHANGES[name], values)
                 yield
+                if self._log:
+                    seen = self._log.save(self._new) or seen
             except BaseException:
                 self._db.execute("ROLLBACK")
+                if self._log:
+                    self._log.undo()
                 raise
             self._db.execute("COMMIT")
+            self._seen = seen
+
+    def _change(self, name: str, *values) -> None:
+        """Only inside exclusive()."""
+        if self._db.execute(CHANGES[name], values).rowcount:
+            self._new.append((name, values))
 
     def history(self, user: str) -> list[tuple[frozenset, dict]]:
         rows = self._db.execute("SELECT cohort, spec FROM answered WHERE user_id = ? ORDER BY id", (user,)).fetchall()
@@ -98,7 +136,7 @@ class GuardState:
 
     def veto(self, user: str, key: str, reason: str) -> None:
         with self.exclusive():
-            self._db.execute("INSERT OR IGNORE INTO vetoed VALUES (?, ?, ?, ?)", (user, key, _now(), reason))
+            self._change("vetoed", user, key, _now(), reason)
 
     def vetoed(self, user: str, key: str) -> str | None:
         """Why the Guardian refused this question to this user before, if it did."""
@@ -106,15 +144,14 @@ class GuardState:
         return row and row[0]
 
     def remember(self, user: str, cohort: frozenset, spec: dict) -> None:
-        self._db.execute("INSERT INTO answered (user_id, answered_at, spec, cohort) VALUES (?, ?, ?, ?)",
-                         (user, _now(), json.dumps(spec, sort_keys=True), _pack(cohort)))
+        with self.exclusive():
+            self._change("answered", user, _now(), json.dumps(spec, sort_keys=True), _pack(cohort))
 
     # ---------------------------------------------------------- what they were told, and how much they used
     def record(self, user: str, key: str, result: dict, checked_by: str) -> None:
-        row = (user, _now(), key, "counted" if result["ok"] else result["code"], result["count"], result.get("reason"), checked_by)
+        outcome = "counted" if result["ok"] else result["code"]
         with self.exclusive():      # all threads share one connection: without this, another request's rollback would undo it
-            self._db.execute("INSERT OR IGNORE INTO decisions (user_id, decided_at, spec, outcome, count, reason, checked_by) "
-                             "VALUES (?, ?, ?, ?, ?, ?, ?)", row)
+            self._change("decided", user, _now(), key, outcome, result["count"], result.get("reason"), checked_by)
 
     def decisions(self, user: str, limit: int) -> list[dict]:
         """Newest first."""
@@ -142,17 +179,17 @@ class GuardState:
     def take_ai(self, user: str, limits: Limits) -> str | None:
         """Use up one AI question, or say why this user has none left."""
         with self.exclusive():
-            self._db.execute("DELETE FROM ai_uses WHERE used_at <= ?", (_now(-DAY),))
+            self._change("ai_expired", _now(-DAY))
             left, why = self.ai_left(user, limits)
             if not left:
                 return why
-            self._db.execute("INSERT INTO ai_uses VALUES (?, ?)", (user, _now()))
+            self._change("ai_used", user, _now())
         return None
 
     def give_back_ai(self, user: str) -> None:
         """Undo the last take_ai, for a question the AI never answered."""
         with self.exclusive():
-            self._db.execute("DELETE FROM ai_uses WHERE rowid = (SELECT MAX(rowid) FROM ai_uses WHERE user_id = ?)", (user,))
+            self._change("ai_given_back", user)
 
 
 def _now(shift: timedelta = timedelta()) -> str:
