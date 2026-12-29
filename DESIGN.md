@@ -1,0 +1,74 @@
+# Design, limits and AI log
+
+## Design
+**Shape.** One streaming pass per file builds one SQLite store, using the Python standard library only.
+Patients load first, so every other row can be checked against a known patient, their birth date and their death date.
+A full run takes about 35 s on 1.9 M rows. A rule is a pure function in `rules.py`. Dataset-specific knowledge
+(unit table, brand map) is data at the top of that file, never in the pipeline.
+
+**Nothing silent.** Each rejected or removed row goes to `audit.db` with its file, line, rule and reason.
+Each rule's row count goes to `rule_counts` and `pipeline_report.md`. On the made-up test folder,
+rows stored plus rows rejected equals rows read, and a test checks it.
+
+| Rule | Decision and why | Rows (real data) |
+|---|---|---|
+| Dates | Files mix `YYYY-MM-DD` and UTC timestamps. We keep the calendar date as written (first 10 chars) and never convert time zones, since converting would move late-night events to another day. One format: ISO `YYYY-MM-DD`. | 1.85 M reduced |
+| Impossible dates | Non-existent (2019-02-30), before 1900, in the future, or before the patient's birth: **reject**. | 0 real, 4 planted |
+| After death | **Kept and flagged** (`after_death=1`), not rejected. They are death certificates and QALY/DALY summaries, which are recorded after death on purpose. | 2,222 |
+| STOP before START | **Kept, STOP cleared.** START is still a real prescription event, and the research question depends on START. | 70 |
+| Blank STOP | Kept as NULL (still active). | 33,826 |
+| Blank ENCOUNTER (obs) | Kept as NULL. Not needed for linkage to the patient. | 69,531 |
+| Exact duplicate rows | First copy kept, the rest **removed** and logged. | 1,249 |
+| Unknown patient | **Reject.** Every record must belong to a loaded patient. | 0 real, 1 planted |
+| Units | One canonical unit per LOINC code: explicit table for known labs, else the majority unit. `[iU]/L`→`U/L` (same unit). eGFR `mL/min`→`mL/min/{1.73_m2}`, because LOINC 33914-3 is defined per 1.73 m² (label omission). HbA1c `mmol/mol`→`%` (NGSP formula). A unit with no safe conversion is **rejected**. After conversion, the value must be plausible. | 14,670 |
+| Label mismatch | Globulin is labelled `g/L` but its values (2–3.5) are g/dL-sized. If converting by the label gives an implausible value but the raw number is plausible in the canonical unit, we trust the number and log it for review. | 12,773 |
+| Generic drug names | Rule-based ingredient extraction: drop dose, form, volume, NDA prefix, salts and brand tags. Combinations become `a / b`. A small brand→generic map covers pack-only names (Yaz, Mirena). All 164 mappings are listed in the report for review. | 164 descriptions |
+
+**Privacy.** Patient and encounter IDs become `HMAC-SHA256(secret, id)`. The mapping is stable across runs
+but cannot be recomputed without the key, while a plain hash of a UUID or SSN could be brute-forced.
+Names, SSN, licence, passport, address, birthplace, city, county, ZIP, lat/lon and costs are never loaded.
+Birth date is kept only date-shifted. A scan checks 20,320 source identifiers against every
+output value and finds 0. The reject log quotes raw values, so it lives in a separate `audit.db` for
+the data steward and is not part of the research store.
+
+**Date shifting (bonus).** Each patient's dates all move back by one keyed number of whole years (20 to 200, in steps
+of 4, so 46 possible shifts), across all four files. Whole years, not days, because the question compares calendar
+dates: a day shift can move a birthday across 29 February (born 1 Mar 2000, first dose 1 Mar 2018 is 18; shifted
+back one day it becomes 29 Feb 2000 and 28 Feb 2018, so 17). A whole-year shift keeps every age on a date and every
+before/after comparison exactly. Steps of 4 keep leap years as leap years. Someone born on 29 February never gets a
+shift that lands on 1900/1800/1700; any other 29 February that would land there becomes 28 February (counted in the
+report). The answer is 66 shifted and 66 unshifted, and a regression test checks the birthday edge cases.
+
+**Query API.** It returns counts only. Filter keys are whitelisted, and identifying keys (`patient_id`,
+`name`, `birth_date`, …) are refused. Every value is a bound SQL parameter, so injection fails.
+**Counts under 10 are refused, including 0**, since 0 versus 1 also leaks.
+
+**Own feature: differencing guard.** Suppressing small counts does not stop *A − B* attacks.
+Ask "diabetics on metformin" (15), then "…and female" (14), and the difference is one man. The service keeps each
+client's previously answered cohorts and refuses any new cohort that differs from one of them by 1–9 patients.
+*Where the idea came from:* MediBot (my earlier project) locks an account after repeated failed logins. It watches
+the *sequence* of requests rather than each one alone, and this guard applies the same idea to queries.
+
+**Several queries that together reveal one person (beyond the guard):** (1) persist the guard per
+user, not per session, and across collusion by tying API keys to a person; (2) a per-user
+privacy budget with differentially private noise (Laplace, ε per query) on every count; (3) round counts to
+the nearest 5; (4) limit how many filters one query may combine; (5) audit-log every query and
+review high-entropy query patterns.
+
+## Limits and what we left out
+- The guard is saved to `guard_log.json` beside the database, so it holds across CLI calls and restarts, but it is keyed by client name: a new name starts fresh. It compares pairs only, so combining three or more overlapping answers needs the budget and noise described above.
+- The generic-name rules fit this dataset's 164 descriptions. A real system would use RxNorm's ingredient relation (RxNav API), which we skipped to stay offline.
+- The unit table covers the labs we saw with mixed units. An unseen unit is rejected rather than guessed.
+- Race and ethnicity are kept for research but are quasi-identifiers. The k ≥ 10 rule is the main guard.
+- Single-machine SQLite, with no authentication on the HTTP API (it binds to 127.0.0.1 only).
+
+## AI log
+AI (an LLM assistant) helped profile the data, draft the code and write the tests. Everything was run and checked against the real data.
+What it got wrong, and what changed:
+1. **Drug-name regex** turned "Penicillin G" into nothing, because the stop-word `Pen` (Pen Injector) matched inside "Penicillin". Fixed with word boundaries.
+2. **Salt stripping** turned "Sodium Chloride" into "chloride" and "Vitamin B 12" into "vitamin b". Added component overrides.
+3. **First version rejected the 70 STOP-before-START prescriptions**, which loses valid START events. Changed it to keep the row and clear STOP.
+4. **First privacy scan** did 20 k substring searches over a 350 MB file and timed out after 20 minutes. Rewrote it as a set intersection over distinct output values (seconds).
+5. **First version put the reject log in the research DB.** Its reasons contained unshifted dates, which undoes date shifting. Moved it to `audit.db`.
+6. **Its first date shift (±365 days) could change the answer.** It moved a birthday across 29 February and turned an 18-year-old into a 17-year-old. The real data still gave 66, but only because no one in the cohort sat on that edge. Replaced with whole-year shifts and added a regression test.
+7. **Its differencing guard lived only in memory**, so it did nothing between separate `count` calls. It is now saved to `guard_log.json`.

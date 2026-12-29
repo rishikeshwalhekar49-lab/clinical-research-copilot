@@ -1,0 +1,80 @@
+# Mini Clinical Data Platform
+
+Turns the four raw Coherent CSVs into one clean, pseudonymized, date-shifted
+SQLite store, and answers cohort questions with **counts only** (never rows,
+never a count under 10).
+
+**Research question answer: 66 patients.** The pipeline gets the same number with and without date
+shifting, and an independent raw-CSV counter gets 66 too.
+
+## Setup
+
+Requires **Python 3.9+** and nothing else (standard library only: `csv`, `sqlite3`, `hmac`, `http.server`).
+
+```bash
+git clone <repo> && cd clinical-data-platform
+```
+
+## One command
+
+```bash
+python -m cdp run --data /path/to/coherent-clinical-data-csv --out output
+```
+
+Works on any folder with the same four files and columns. It fails loudly if a file or column is missing.
+Outputs:
+
+| File | What it is | Who may see it |
+|---|---|---|
+| `output/clinical.db` | Clean, pseudonymized, date-shifted store + `rule_counts` | Researchers (via the query API) |
+| `output/audit.db` | Every rejected/removed row: file, line, rule, reason | Data steward only (reasons quote raw values) |
+| `output/pipeline_report.md` | Rows in/out, rows affected per rule, drug-name map | Anyone |
+
+The pseudonymization key is read from `$CDP_SECRET`, or `~/.cdp/secret.key`, which is created on the first run.
+The same key gives the same made-up IDs on every run. **Never commit the key.**
+
+## Demo
+
+```bash
+python -m cdp demo --data /path/to/coherent-clinical-data-csv
+```
+
+It prints: rule counts, the research answer, a three-way correctness check
+(shifted / unshifted / independent raw counter), a privacy scan of the output,
+12 planted bad inputs and how each was handled, and 5 queries built to
+single out a patient. Sample output: `demo_output.txt`.
+
+## Query
+
+```bash
+python -m cdp ask                                    # the research question
+python -m cdp count --condition 44054006 --drug metformin --min-age 18 \
+                    --lab 4548-4 '>' 5.7 --after-first-drug
+python -m cdp serve --port 8080                      # HTTP API
+curl -XPOST localhost:8080/count -H 'X-Client: alice' \
+     -d '{"condition":"44054006","drug":"metformin"}'
+```
+
+Cohort spec keys: `condition` (SNOMED), `drug` (generic name), `min_age_at_first_drug`,
+`max_age_at_first_drug`, `lab` `{code, op, value, after_first_drug}`, `gender`.
+
+## Tests
+
+```bash
+python -m unittest discover -s tests -v     # 18 tests, made-up data only, < 1 s
+```
+
+## Layout
+
+```
+cdp/rules.py      dates, unit conversions, generic drug names (pure functions)
+cdp/privacy.py    keyed-hash pseudonyms + per-patient whole-year date shift
+cdp/pipeline.py   streaming ingest -> validate -> normalize -> pseudonymize -> SQLite
+cdp/store.py      schema
+cdp/query.py      aggregate-only QueryService: validation, k>=10, differencing guard
+cdp/api.py        stdlib HTTP API
+cdp/verify.py     independent raw-CSV counter for the research question
+cdp/badinputs.py  made-up folder with planted bad inputs + attack queries
+```
+
+Data: Coherent Data Set, MITRE, CC BY 4.0. The data is not included in this repo.

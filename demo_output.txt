@@ -1,0 +1,83 @@
+
+========================================================================
+1. Pipeline on the real data (pseudonymized + date-shifted)
+========================================================================
+  loading patients ...
+  loading conditions ...
+  loading medications ...
+  loading observations ...
+  conditions.csv    kept_null     22,007  blank_stop_kept_as_ongoing
+  medications.csv   normalized   371,210  timestamp_reduced_to_calendar_date
+  medications.csv   kept_null     11,819  blank_stop_kept_as_ongoing
+  medications.csv   flagged          141  event_after_death_flagged
+  medications.csv   repaired          70  stop_before_start_stop_cleared
+  observations.csv  normalized 1,479,160  timestamp_reduced_to_calendar_date
+  observations.csv  kept_null     69,531  blank_encounter_kept_null
+  observations.csv  normalized    14,640  unit_converted:33914-3:mL/min->mL/min/{1.73_m2}
+  observations.csv  normalized    12,773  unit_label_mismatch:10834-0:g/L->g/dL
+  observations.csv  flagged        2,081  event_after_death_flagged
+  observations.csv  removed        1,249  exact_duplicate
+  observations.csv  normalized        30  unit_alias:[iU]/L->U/L
+  patients.csv      dropped        3,539  identifiers_dropped(names,ssn,drivers,passport,address,birthplace,geo,zip)
+
+========================================================================
+2. Research question
+========================================================================
+  Adults (18+ at first metformin) with Diabetes (SNOMED 44054006) and an
+  HbA1c > 5.7 % on a later day than their first metformin date:
+  ANSWER = 66
+
+========================================================================
+3. Correctness checks
+========================================================================
+  with date shifting    : 66
+  without date shifting : 66
+  independent raw-CSV   : 66
+  ALL AGREE
+
+========================================================================
+4. Privacy check: no source identifier anywhere in the output
+========================================================================
+  checked 20,320 source identifiers against 933,950 output values -> 0 found (clean)
+
+========================================================================
+5. Bad inputs (planted in a made-up folder)
+========================================================================
+  [NORMALIZED] HbA1c sent in mmol/mol (53) instead of %
+               -> unit_converted: converted and kept
+  [REJECTED  ] HbA1c in an impossible unit (mg/dL)
+               -> unconvertible_unit: LOINC 4548-4: no safe conversion from 'mg/dL' to '%'
+  [REJECTED  ] HbA1c of 57 % (an IFCC number with a % label)
+               -> implausible_value: LOINC 4548-4: 57.0 % is outside 2.0-20.0 %
+  [REJECTED  ] Impossible calendar date 2019-02-30
+               -> impossible_date: DATE '2019-02-30' does not exist on the calendar
+  [REJECTED  ] Lab dated in the future (2099)
+               -> impossible_date: DATE 2099-01-01 is in the future
+  [REJECTED  ] Diagnosis dated before the patient was born
+               -> event_before_birth: START is before the patient's birth date
+  [REJECTED  ] Record for a patient who does not exist
+               -> unknown_patient: PATIENT does not match any loaded patient
+  [REMOVED   ] Exact duplicate lab row
+               -> exact_duplicate: identical to an earlier row; first copy kept
+  [REJECTED  ] Lab row with a blank PATIENT
+               -> blank_required: PATIENT is blank
+  [REJECTED  ] Numeric lab whose value is the word 'high'
+               -> non_numeric_value: numeric result 'high' is not a number
+  [REPAIRED  ] Prescription that stops before it starts
+               -> stop_before_start: row kept, bad STOP date cleared
+  [REJECTED  ] Patient with no birth date
+               -> blank_required: BIRTHDATE is blank
+
+========================================================================
+6. Queries built to single out a patient
+========================================================================
+  Ask for one patient by ID
+      -> REFUSED: individual-level filters are not allowed: ['patient_id']
+  Narrow filter that matches one man
+      -> REFUSED: fewer than 10 patients match; small counts are never shown
+  SQL injection in a filter
+      -> REFUSED: fewer than 10 patients match; small counts are never shown
+  Research question (allowed, 13 patients)
+      -> count = 13
+  Same question restricted to women: 12, differs from 13 by one person
+      -> REFUSED: this cohort differs from one you already asked about by fewer than 10 patients, so the two answers together could single someone out
