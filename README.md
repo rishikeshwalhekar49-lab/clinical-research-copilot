@@ -71,11 +71,14 @@ python -m copilot.server                     # http://localhost:8000
 
 Questions in your own words need a Groq key in `.env` (copy `.env.example`). The filter form works without one.
 
+Beside each answer the page shows every step live: which agent or tool ran, what it received and returned, the time,
+the tokens and any retries. The steps can be downloaded as JSON.
+
 ## Tests
 
 ```bash
 pip install .                               # needed by copilot/, not by cdp/
-python -m unittest discover -s tests -v     # 101 tests, made-up data and a fake AI, about 3 s
+python -m unittest discover -s tests -v     # 108 tests, made-up data and a fake AI, about 3 s
 ```
 
 ## Layout
@@ -102,9 +105,9 @@ copilot/describe.py     a filter spec in words, and what a question asked that i
 copilot/guardian.py     the Privacy Guardian: rules, then an AI that can only object; safer alternatives
 copilot/flow.py         the LangGraph flow: plan, look up terms, write filters, confirm, review, count
 copilot/serving.py      builds the small store the website uses, without anything counting does not need
-copilot/api.py          the web API and the signed user cookie
+copilot/api.py          the web API: live steps as server-sent events, and the signed user cookie
 copilot/server.py       starts the website
-web/                    the page (Vite + React)
+web/                    the page (Vite + React): the chat, the live steps and the filter form
 ```
 
 Data: Coherent Data Set, MITRE, CC BY 4.0. The data is not included in this repo.

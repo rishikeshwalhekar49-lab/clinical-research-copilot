@@ -1,16 +1,26 @@
-"""The web API. It only passes requests on: every decision is made in flow.py and guard.py."""
+"""The web API. It only passes requests on: every decision is made in flow.py, guardian.py and guard.py.
+
+/api/ask, /api/reply and /api/count answer with a stream of server-sent events: one {"event": step} for
+each step of the trace as it happens, then one {"result": ...} or {"error": message}.
+"""
 from __future__ import annotations
 
 import hashlib
 import hmac
+import json
+import logging
+import queue
 import secrets
+import threading
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as WebError
 
 from .flow import Busy, Copilot, NotWaiting, UserError
@@ -18,6 +28,8 @@ from .vocab import KINDS
 
 COOKIE = "copilot_user"
 COOKIE_DAYS = 365
+CRASH = "Something went wrong on the server. Try again."
+log = logging.getLogger("copilot")
 HEADERS = {
     "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
@@ -69,6 +81,57 @@ class Users:
         return user if hmac.compare_digest(signature.encode(), self._sign(user).encode()) else None
 
 
+class SafeHeaders:
+    """Adds the security headers. Plain ASGI, so streamed answers pass through untouched."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.update(HEADERS)
+                if scope["path"].startswith("/api/"):
+                    headers["Cache-Control"] = "no-store, no-transform"
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers if scope["type"] == "http" else send)
+
+
+def stream(work: Callable[[Callable[[dict], None]], dict]) -> StreamingResponse:
+    """Run work(emit) in its own thread and send every step as it happens.
+
+    The work runs to its end even if the visitor leaves, so the guard's history is never left half-written.
+    """
+    messages: queue.SimpleQueue = queue.SimpleQueue()
+
+    def run() -> None:
+        try:
+            messages.put({"result": work(lambda event: messages.put({"event": event}))})
+        except UserError as error:
+            messages.put({"error": str(error), "raise": error})
+        except Exception as error:       # the details go to the server log only
+            log.exception("a request failed")
+            messages.put({"error": CRASH, "raise": error})
+
+    threading.Thread(target=run, daemon=True).start()
+    first = messages.get()
+    if "raise" in first:        # nothing was sent yet, so this can still be a normal error response
+        raise first["raise"]
+
+    def lines() -> Iterator[str]:
+        message = first
+        while True:
+            message.pop("raise", None)
+            yield f"data: {json.dumps(message, ensure_ascii=False)}\n\n"
+            if "event" not in message:
+                return
+            message = messages.get()
+
+    return StreamingResponse(lines(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+
+
 def create_app(copilot: Copilot, secret: bytes, page: Path | str | None = None, https: bool = False) -> FastAPI:
     app = FastAPI(title="Clinical Research Copilot", docs_url=None, redoc_url=None, openapi_url=None)
     users = Users(secret)
@@ -80,17 +143,11 @@ def create_app(copilot: Copilot, secret: bytes, page: Path | str | None = None, 
             raise HTTPException(401, "Allow cookies for this site, then reload the page.")
         return user
 
-    @app.middleware("http")
-    async def add_headers(request: Request, call_next):
-        response = await call_next(request)
-        response.headers.update(HEADERS)
-        if request.url.path.startswith("/api/"):
-            response.headers["Cache-Control"] = "no-store"
-        return response
+    app.add_middleware(SafeHeaders)
 
     @app.exception_handler(UserError)
     def user_error(_: Request, error: UserError) -> JSONResponse:
-        return JSONResponse({"message": str(error)}, 409 if isinstance(error, (NotWaiting, Busy)) else 422)
+        return JSONResponse({"message": str(error)}, 410 if isinstance(error, NotWaiting) else 409 if isinstance(error, Busy) else 422)
 
     @app.exception_handler(WebError)
     def web_error(_: Request, error: WebError) -> JSONResponse:
@@ -102,7 +159,7 @@ def create_app(copilot: Copilot, secret: bytes, page: Path | str | None = None, 
 
     @app.exception_handler(Exception)
     def crash(_: Request, __: Exception) -> JSONResponse:       # the details go to the server log only
-        return JSONResponse({"message": "Something went wrong on the server. Try again."}, 500)
+        return JSONResponse({"message": CRASH}, 500)
 
     @app.get("/api/health")
     async def health() -> dict:
@@ -119,18 +176,18 @@ def create_app(copilot: Copilot, secret: bytes, page: Path | str | None = None, 
                                         for code in copilot.vocabulary.terms(kind)), key=lambda t: t["label"].lower())
                           for kind in KINDS}}
 
-    # Plain functions, so a slow AI answer runs in a worker thread and does not hold up other users.
     @app.post("/api/ask")
-    def ask(body: Question, user: str = Depends(user_id)) -> dict:
-        return copilot.ask(user, body.chat, body.question)
+    def ask(body: Question, user: str = Depends(user_id)) -> StreamingResponse:
+        return stream(lambda emit: copilot.ask(user, body.chat, body.question, emit))
 
     @app.post("/api/reply")
-    def reply(body: Reply, user: str = Depends(user_id)) -> dict:
-        return copilot.reply(user, body.chat, body.id, body.model_dump(exclude_none=True, exclude={"chat", "id"}))
+    def reply(body: Reply, user: str = Depends(user_id)) -> StreamingResponse:
+        answer = body.model_dump(exclude_none=True, exclude={"chat", "id"})
+        return stream(lambda emit: copilot.reply(user, body.chat, body.id, answer, emit))
 
     @app.post("/api/count")
-    def count(body: FormCount, user: str = Depends(user_id)) -> dict:
-        return copilot.count(user, body.spec)
+    def count(body: FormCount, user: str = Depends(user_id)) -> StreamingResponse:
+        return stream(lambda emit: copilot.count(user, body.spec, emit))
 
     if page and Path(page).is_dir():
         app.mount("/", StaticFiles(directory=page, html=True))

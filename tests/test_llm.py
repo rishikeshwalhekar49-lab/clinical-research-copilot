@@ -23,7 +23,8 @@ def not_red(answer):
 class ClientTests(unittest.TestCase):
     def ask(self, fake):
         self.events = []
-        return fake.llm.ask("planner", "Pick a colour.", {"question": "q"}, Colour, not_red, self.events.append)
+        return fake.llm.ask("planner", "Pick a colour.", {"question": "q"}, Colour, not_red,
+                            lambda event: event["outcome"] == "started" or self.events.append(event))
 
     def outcomes(self):
         return [(e["model"], e["outcome"]) for e in self.events]

@@ -1,4 +1,5 @@
 """The web API with a made-up clinic and a fake Groq."""
+import json
 import tempfile
 import threading
 import unittest
@@ -8,7 +9,7 @@ from unittest import mock
 from fastapi.testclient import TestClient
 
 from copilot import serving
-from copilot.api import COOKIE, Users, create_app
+from copilot.api import COOKIE, CRASH, Users, create_app
 from copilot.flow import Copilot
 from copilot.guard import GuardedQueryService
 from copilot.llm import LLM
@@ -49,18 +50,28 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(client.get("/api/start").status_code, 200)
         return client
 
+    def messages(self, answer):
+        self.assertEqual(answer.status_code, 200, answer.text)
+        return [json.loads(line.removeprefix("data: ")) for line in answer.text.split("\n\n") if line]
+
+    def result(self, answer):
+        return self.messages(answer)[-1]["result"]
+
+    def post(self, client, path, **body):
+        return client.post(f"/api/{path}", json=body)
+
     def count(self, client, **filters):
-        return client.post("/api/count", json={"spec": filters})
+        return self.result(self.post(client, "count", spec=filters))["counts"][0]
 
     def test_question_to_count(self):
         self.serve([ON_METFORMIN], [specs(spec(drug="metformin"))])
-        asked = self.ana.post("/api/ask", json={"chat": CHAT, "question": "Who took metformin?"}).json()
+        asked = self.result(self.post(self.ana, "ask", chat=CHAT, question="Who took metformin?"))
         self.assertEqual(asked["status"], "confirm")
-        done = self.ana.post("/api/reply", json={"chat": CHAT, "id": asked["id"], "run": True}).json()
+        done = self.result(self.post(self.ana, "reply", chat=CHAT, id=asked["id"], run=True))
         self.assertEqual(done["counts"][0]["count"], 43)
 
     def test_the_form_counts_without_ai(self):
-        self.assertEqual(self.count(self.ana, drug="metformin").json()["count"], 43)
+        self.assertEqual(self.count(self.ana, drug="metformin")["count"], 43)
         self.assertEqual(self.fake.requests, [])
 
     def test_the_guard_knows_the_user_across_chats_and_restarts(self):
@@ -69,8 +80,8 @@ class ApiTests(unittest.TestCase):
         self.serve()
         back = TestClient(self.app, cookies=cookies)
         self.assertEqual(back.get("/api/start").headers.get("set-cookie"), None)
-        self.assertEqual(self.count(back, drug="metformin", gender="F").json()["code"], "too_close")
-        self.assertEqual(self.count(self.visitor(), drug="metformin", gender="F").json()["count"], 43)
+        self.assertEqual(self.count(back, drug="metformin", gender="F")["code"], "too_close")
+        self.assertEqual(self.count(self.visitor(), drug="metformin", gender="F")["count"], 43)
 
     def test_no_answers_without_a_valid_cookie(self):
         good = self.ana.cookies[COOKIE]
@@ -93,11 +104,11 @@ class ApiTests(unittest.TestCase):
 
     def test_another_user_cannot_answer_my_question(self):
         self.serve([ON_METFORMIN], [specs(spec(drug="metformin"))])
-        asked = self.ana.post("/api/ask", json={"chat": CHAT, "question": "Who took metformin?"}).json()
+        asked = self.result(self.post(self.ana, "ask", chat=CHAT, question="Who took metformin?"))
         body = {"chat": CHAT, "id": asked["id"], "run": True}
-        self.assertEqual(self.visitor().post("/api/reply", json=body).status_code, 409)
+        self.assertEqual(self.visitor().post("/api/reply", json=body).status_code, 410)
         self.assertEqual(self.ana.post("/api/reply", json=body).status_code, 200)
-        self.assertEqual(self.ana.post("/api/reply", json=body).status_code, 409)
+        self.assertEqual(self.ana.post("/api/reply", json=body).status_code, 410)
 
     def test_one_question_at_a_time_in_a_chat(self):
         entered, release = threading.Event(), threading.Event()
@@ -118,7 +129,7 @@ class ApiTests(unittest.TestCase):
             second = TestClient(self.app, cookies=dict(self.ana.cookies)).post("/api/ask", json=body)
             release.set()
             thread.join()
-        self.assertEqual((second.status_code, first[0].json()["status"]), (409, "confirm"))
+        self.assertEqual((second.status_code, self.result(first[0])["status"]), (409, "confirm"))
 
     def test_bad_requests_are_explained_without_details(self):
         for path, body, message in [
@@ -129,13 +140,14 @@ class ApiTests(unittest.TestCase):
                 ("reply", {"chat": CHAT, "id": "x", "run": True}, "no longer waiting")]:
             with self.subTest(body=body):
                 answer = self.ana.post(f"/api/{path}", json=body)
-                self.assertIn(answer.status_code, (409, 422))
+                self.assertIn(answer.status_code, (410, 422))
                 self.assertIn(message, answer.json()["message"])
 
     def test_a_crash_shows_no_details(self):
         with mock.patch.object(self.service, "_remember", side_effect=OSError("/secret/path is full")):
-            answer = self.count(self.ana, drug="metformin")
-        self.assertEqual(answer.status_code, 500)
+            with self.assertLogs("copilot", "ERROR"):
+                answer = self.post(self.ana, "count", spec={"drug": "metformin"})
+        self.assertEqual(self.messages(answer)[-1], {"error": CRASH})
         self.assertNotIn("secret", answer.text)
 
     def test_start_offers_terms_but_no_counts_or_rare_terms(self):
@@ -143,14 +155,14 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(start.json()["terms"]["drug"], [{"code": d, "label": d} for d in ("lisinopril", "metformin")])
         for hidden in (RARE, "Rare thing", "43", "15"):
             self.assertNotIn(f'"{hidden}"', start.text)
-        self.assertEqual(start.headers["cache-control"], "no-store")
+        self.assertEqual(start.headers["cache-control"], "no-store, no-transform")
         self.assertIn("frame-ancestors 'none'", start.headers["content-security-policy"])
 
     def test_without_a_key_the_page_is_told(self):
         app = create_app(Copilot(self.service, LLM(None, {"planner": ["m"]})), SECRET)
         client = TestClient(app)
         self.assertIs(client.get("/api/start").json()["ai"], False)
-        self.assertEqual(client.post("/api/ask", json={"chat": CHAT, "question": "q"}).json()["status"], "no_ai")
+        self.assertEqual(self.result(self.post(client, "ask", chat=CHAT, question="q"))["status"], "no_ai")
 
     def test_the_serving_store_gives_the_same_patients_and_holds_less(self):
         with GuardedQueryService(self.full, self.guard_file) as full:

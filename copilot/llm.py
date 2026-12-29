@@ -56,7 +56,8 @@ class LLM:
             check: Callable[[T], None] = lambda answer: None, record: Callable[[dict], None] = lambda event: None,
             within: float = TOTAL_TIMEOUT) -> T:
         """`data` goes in as JSON, apart from the instructions. `check` raises ValueError to reject an answer.
-        `record` gets one event per attempt, for the trace. `within` limits the seconds for all attempts together."""
+        `record` gets an event when an attempt starts ("started") and one when it ends, for the trace.
+        `within` limits the seconds for all attempts together."""
         if self.client is None:
             raise LLMUnavailable("no AI key is configured")
         first = [{"role": "system", "content": instructions},
@@ -65,6 +66,7 @@ class LLM:
         deadline, tries, mistakes = self._clock() + within, 0, 0
         while models and (left := deadline - self._clock()) > 1:
             started, text = self._clock(), ""
+            record({"agent": agent, "model": models[0], "outcome": "started"})
             event = {"agent": agent, "model": models[0], "input": data, "outcome": "ok"}
             wait = None
             try:
@@ -93,6 +95,8 @@ class LLM:
                     tries, wait = 0, None
             finally:
                 event["ms"] = round((self._clock() - started) * 1000)
+                if wait:
+                    event["retry_in"] = round(wait, 1)
                 record(event)
             if wait:
                 self._sleep(wait)

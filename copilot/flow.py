@@ -10,10 +10,12 @@ from __future__ import annotations
 import json
 import threading
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from typing import TypedDict
 
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
@@ -32,6 +34,13 @@ EARLIER = 3         # how many confirmed counts of this chat the Planner sees, i
 INDIVIDUAL = "I can only count groups of patients. I never show lists, records or details of single patients."
 OTHER = ("I can only count patients by condition, drug, age at first dose, gender and lab result. "
          "For example: how many women with diabetes took metformin?")
+
+
+Emit = Callable[[dict], None]        # receives every step of the trace as it happens
+
+
+def _quiet(event: dict) -> None:
+    pass
 
 
 class State(TypedDict, total=False):
@@ -78,32 +87,34 @@ class Copilot:
         self.graph = graph.compile(checkpointer=checkpointer or InMemorySaver())
 
     # ---------------------------------------------------------- called by the app
-    def ask(self, user: str, chat: str, question: str) -> dict:
+    def ask(self, user: str, chat: str, question: str, emit: Emit = _quiet) -> dict:
         """Start a question. It replaces one that is still waiting in the same chat."""
         question = " ".join(question.split())
         if not 0 < len(question) <= MAX_QUESTION:
             raise UserError(f"Write a question of up to {MAX_QUESTION} characters.")
         with self._one_at_a_time(user, chat):
             return self._run(user, chat, {"user": user, "question": question, "plan": None, "matches": [],
-                                          "specs": [], "labels": [], "review": None, "outcome": None, "trace": []})
+                                          "specs": [], "labels": [], "review": None, "outcome": None, "trace": []}, emit)
 
-    def reply(self, user: str, chat: str, waiting_id: str, answer: dict) -> dict:
+    def reply(self, user: str, chat: str, waiting_id: str, answer: dict, emit: Emit = _quiet) -> dict:
         """Answer the waiting question: {"codes": [...]}, {"run": True}, {"run": True, "specs": [...]} or {"cancel": True}."""
         with self._one_at_a_time(user, chat):
             waiting = self.graph.get_state(self._config(user, chat)).interrupts
             if not waiting or waiting[0].id != waiting_id:
                 raise NotWaiting("This question is no longer waiting for an answer. Ask it again.")
-            return self._run(user, chat, Command(resume=self._checked(waiting[0].value, answer)))
+            return self._run(user, chat, Command(resume=self._checked(waiting[0].value, answer)), emit)
 
-    def count(self, user: str, spec: dict) -> dict:
+    def count(self, user: str, spec: dict, emit: Emit = _quiet) -> dict:
         """Count one group from the plain form. Works without AI; when the AI is up, the Guardian reviews this too."""
         try:
             spec = self.service.validate(spec)
         except QueryError as error:
             raise UserError(str(error)) from None
         trace: list[dict] = []
-        review = self.guardian.review(user, [spec], None, trace.append)
-        return {**self._decide(user, [spec], review, trace.append)[0], "reviewed_by": review["by"], "trace": trace}
+        record = _recorder(trace, emit)
+        review = self.guardian.review(user, [spec], None, record)
+        return {"status": "answered", "counts": self._decide(user, [spec], review, record), "reviewed_by": review["by"],
+                "trace": trace}
 
     def _decide(self, user: str, specs: list[dict], review: dict, record) -> list[dict]:
         """Refuse what the review refused, count the rest, then look for alternatives to whatever was refused."""
@@ -112,8 +123,8 @@ class Copilot:
             started, result = time.monotonic(), refused
             if not refused:
                 result = self.service.count(spec, user)
-                record({"agent": "query_service", "outcome": "ok" if result["ok"] else result["code"], "input": spec,
-                        "output": result, "ms": round((time.monotonic() - started) * 1000)})
+                record({"agent": "query_service", "tool": "count", "outcome": "ok" if result["ok"] else result["code"],
+                        "input": spec, "output": result, "ms": round((time.monotonic() - started) * 1000)})
             results.append({"cohort": describe(spec, self.vocabulary), "spec": spec, **result})
         for result in results:
             if not result["ok"]:
@@ -158,17 +169,21 @@ class Copilot:
         # The user is part of the key, so nobody can open or confirm another user's chat.
         return {"configurable": {"thread_id": json.dumps([user, chat])}}
 
-    def _run(self, user: str, chat: str, value) -> dict:
-        state = self.graph.invoke(value, self._config(user, chat))
-        if waiting := state.get("__interrupt__"):
-            return {**waiting[0].value, "id": waiting[0].id, "trace": state["trace"]}
-        return {**state["outcome"], "trace": state["trace"]}
+    def _run(self, user: str, chat: str, value, emit: Emit) -> dict:
+        config = self._config(user, chat)
+        for event in self.graph.stream(value, config, stream_mode="custom"):
+            emit(event)
+        state = self.graph.get_state(config)
+        if waiting := state.interrupts:
+            return {**waiting[0].value, "id": waiting[0].id, "trace": state.values["trace"]}
+        return {**state.values["outcome"], "trace": state.values["trace"]}
 
     # ---------------------------------------------------------- steps
     def _plan(self, state: State) -> dict:
         trace = list(state["trace"])
         try:
-            plan = agents.plan(self.llm, state["question"], state.get("earlier", [])[-EARLIER:], trace.append)
+            plan = agents.plan(self.llm, state["question"], state.get("earlier", [])[-EARLIER:],
+                               _recorder(trace))
         except (LLMUnavailable, LLMBadAnswer) as error:
             return {"trace": trace, "outcome": _no_ai(error)}
         outcome = None if plan.request == "count" else \
@@ -191,11 +206,12 @@ class Copilot:
                     problems.append(f"One count can use only one {match.kind}, so \"{other['text']}\" and "
                                     f"\"{term['text']}\" can't be combined.")
             matches.append(list(found.values()))
-        event = {"agent": "vocabulary", "outcome": "problem" if problems else "ok",
-                 "input": [step["terms"] for step in state["plan"]["steps"]], "output": matches,
-                 "ms": round((time.monotonic() - started) * 1000)}
+        trace = list(state["trace"])
+        _recorder(trace)({"agent": "vocabulary", "tool": "match_terms", "outcome": "problem" if problems else "ok",
+                          "input": [step["terms"] for step in state["plan"]["steps"]], "output": matches,
+                          "ms": round((time.monotonic() - started) * 1000)})
         outcome = {"status": "cannot_count", "message": " ".join(dict.fromkeys(problems))} if problems else None
-        return {"trace": [*state["trace"], event], "matches": matches, "outcome": outcome}
+        return {"trace": trace, "matches": matches, "outcome": outcome}
 
     def _choose(self, state: State) -> dict:
         unsure = {(m["kind"], tuple(m["codes"])): m for found in state["matches"] for m in found if not m["sure"]}
@@ -218,7 +234,8 @@ class Copilot:
                               "label": self.vocabulary.label(m["kind"], m["codes"][0])} for m in found]}
                   for step, found in zip(state["plan"]["steps"], state["matches"])]
         try:
-            specs = agents.write_specs(self.llm, state["question"], counts, self.service.validate, trace.append)
+            specs = agents.write_specs(self.llm, state["question"], counts, self.service.validate,
+                                       _recorder(trace))
         except (LLMUnavailable, LLMBadAnswer) as error:
             return {"trace": trace, "outcome": _no_ai(error)}
         return {"trace": trace, "specs": specs}
@@ -238,15 +255,27 @@ class Copilot:
 
     def _review(self, state: State) -> dict:
         trace = list(state["trace"])
-        review = self.guardian.review(state["user"], state["specs"], state["question"], trace.append)
+        review = self.guardian.review(state["user"], state["specs"], state["question"], _recorder(trace))
         return {"trace": trace, "review": review}
 
     def _count(self, state: State) -> dict:
         trace = list(state["trace"])
-        results = self._decide(state["user"], state["specs"], state["review"], trace.append)
+        results = self._decide(state["user"], state["specs"], state["review"], _recorder(trace))
         counts = [{"label": label or result["cohort"], **result} for label, result in zip(state["labels"], results)]
         return {"trace": trace, "outcome": {"status": "answered", "counts": counts, "reviewed_by": state["review"]["by"]},
                 "earlier": [*state.get("earlier", []), *(c["cohort"] for c in counts)][-EARLIER:]}
+
+
+def _recorder(trace: list[dict], emit: Emit | None = None) -> Emit:
+    """Keep each finished step in the trace and send it out live. "started" is only sent, not kept."""
+    emit = emit or get_stream_writer()
+
+    def record(event: dict) -> None:
+        if event["outcome"] != "started":
+            trace.append(event)
+        emit(event)
+
+    return record
 
 
 def _no_ai(error: Exception) -> dict:

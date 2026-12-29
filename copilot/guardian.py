@@ -97,7 +97,7 @@ class Guardian:
     def _rules(self, user: str, spec: dict, record: Callable[[dict], None]) -> dict | None:
         started = time.monotonic()
         result = self.service.check(spec, user)
-        record({"agent": "rules", "outcome": "ok" if result["ok"] else result["code"], "input": spec,
+        record({"agent": "rules", "tool": "check", "outcome": "ok" if result["ok"] else result["code"], "input": spec,
                 "ms": round((time.monotonic() - started) * 1000)})
         return None if result["ok"] else result
 

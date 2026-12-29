@@ -2,9 +2,7 @@ import { useEffect, useRef } from "react";
 
 const ONE_DOT_EACH = 300;
 
-/** One dot per patient, or per ten patients for large groups. */
-function Crowd({ count }) {
-  const each = count > ONE_DOT_EACH ? 10 : 1;
+function Crowd({ count, each }) {
   return (
     <div>
       <div className="crowd" aria-hidden="true">
@@ -20,14 +18,14 @@ export function Curtain() {
   return <div className="curtain" aria-hidden="true" />;
 }
 
-function Count({ result, busy, onCount }) {
+function Count({ result, each, busy, onCount }) {
   return (
     <div className="count">
       <p className="cohort">{result.cohort}</p>
       {result.ok ? (
         <>
           <p className="number"><strong>{result.count.toLocaleString("en")}</strong> patients</p>
-          <Crowd count={result.count} />
+          <Crowd count={result.count} each={each} />
         </>
       ) : (
         <>
@@ -50,20 +48,20 @@ function Count({ result, busy, onCount }) {
   );
 }
 
-export default function Answer({ entry, busy, onCount }) {
+export default function Answer({ result, busy, onCount }) {
   const item = useRef(null);
-  // The form can be far below the answers, so bring a new one into view.
-  useEffect(() => { item.current.focus(); }, []);
+  useEffect(() => { item.current.focus({ preventScroll: true }); }, []);
+  // One scale for the whole answer, so groups that are being compared can be compared by eye.
+  const each = Math.max(0, ...(result.counts ?? []).map(({ count }) => count ?? 0)) > ONE_DOT_EACH ? 10 : 1;
 
   return (
-    <li className="answer" ref={item} tabIndex={-1}>
-      {entry.question && <p className="asked">{entry.question}</p>}
-      {entry.counts
-        ? entry.counts.map((result, i) => <Count key={i} result={result} busy={busy} onCount={onCount} />)
-        : <p>{entry.message}</p>}
-      {entry.reviewed_by === "rules_ai_down" && (
+    <div className="answer" ref={item} tabIndex={-1}>
+      {result.counts?.map((count, i) => <Count key={i} result={count} each={each} busy={busy} onCount={onCount} />)}
+      {result.message && <p>{result.message}</p>}
+      {result.status === "cancelled" && <p>Cancelled. Nothing was counted.</p>}
+      {result.reviewed_by === "rules_ai_down" && (
         <p className="note">The AI privacy review wasn't available, so only the fixed privacy rules checked this.</p>
       )}
-    </li>
+    </div>
   );
 }

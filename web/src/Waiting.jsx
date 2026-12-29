@@ -6,14 +6,15 @@ export default function Waiting({ asked, busy, onReply }) {
   const [codes, setCodes] = useState([]);
   useEffect(() => {
     setCodes((asked.choices ?? []).map(({ options }) => (options.length === 1 ? options[0].code : null)));
-    heading.current?.focus();
+    heading.current.focus({ preventScroll: true });
   }, [asked]);
   const choosing = asked.status === "choose";
 
   return (
     <section className="waiting" aria-busy={busy}>
-      <h2 ref={heading} tabIndex={-1}>{choosing ? "Which one do you mean?" : "Is this the right group?"}</h2>
-      <p className="asked">{asked.question}</p>
+      <h3 ref={heading} tabIndex={-1}>
+        {choosing ? "Which one do you mean?" : asked.counts.length > 1 ? "Are these the right groups?" : "Is this the right group?"}
+      </h3>
 
       {choosing && asked.choices.map((choice, i) => (
         <fieldset key={choice.text} className="choice">
