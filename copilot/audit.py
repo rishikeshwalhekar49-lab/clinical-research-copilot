@@ -25,7 +25,7 @@ from collections import Counter
 from collections.abc import Hashable, Iterable, Sequence
 
 PRIME = (1 << 61) - 1
-MAX_WORK = 2_000_000      # block updates, about 2 seconds
+MAX_WORK = 300_000        # block updates, well under a second on a laptop; others wait while this runs
 
 
 class AuditLimit(Exception):

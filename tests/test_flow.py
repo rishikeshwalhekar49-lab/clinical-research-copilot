@@ -125,7 +125,7 @@ class FlowTests(unittest.TestCase):
         self.start([plan(("Who took metformin?", term("drug", "metformin")), cannot_express=["since 2015"])],
                    [specs(spec(drug="metformin"))])
         asked = self.copilot.ask("ana", "c1", "Who took metformin since 2015 for diabetes, 1,000 mg?")
-        self.assertEqual(asked["ignored"], ["since 2015", "Diabetes", "2015", "1,000"])
+        self.assertEqual(asked["ignored"], ["since 2015", "Diabetes", "1,000"])
 
     def test_a_misread_number_is_shown(self):
         wrong = {**RESEARCH_SPEC, "lab": {**RESEARCH_SPEC["lab"], "value": 7.5}}

@@ -7,12 +7,16 @@ Nothing is counted before the user confirms, and what runs is exactly what was s
 from __future__ import annotations
 
 import json
+import threading
 import time
+from contextlib import contextmanager
 from typing import TypedDict
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
+
+from cdp.query import QueryError
 
 from . import agents
 from .describe import describe, left_out
@@ -40,13 +44,23 @@ class State(TypedDict, total=False):
     trace: list[dict]
 
 
-class NotWaiting(ValueError):
+class UserError(ValueError):
+    """Something the user can fix. The message is safe to show."""
+
+
+class NotWaiting(UserError):
     """The reply is for a question that is no longer waiting for one."""
+
+
+class Busy(UserError):
+    """The previous question in this chat is still being worked on."""
 
 
 class Copilot:
     def __init__(self, service: GuardedQueryService, llm: LLM, checkpointer=None):
         self.service, self.llm, self.vocabulary = service, llm, service.vocabulary
+        self._busy: set[str] = set()
+        self._lock = threading.Lock()
         graph = StateGraph(State)
         steps = [self._plan, self._look_up, self._choose, self._write_filters, self._confirm, self._count]
         names = ["plan_question", "look_up", "choose", "write_filters", "confirm", "count"]
@@ -63,32 +77,60 @@ class Copilot:
         """Start a question. It replaces one that is still waiting in the same chat."""
         question = " ".join(question.split())
         if not 0 < len(question) <= MAX_QUESTION:
-            raise ValueError(f"a question must have 1 to {MAX_QUESTION} characters")
-        return self._run(user, chat, {"user": user, "question": question, "plan": None, "matches": [], "specs": [],
-                                      "labels": [], "outcome": None, "trace": []})
+            raise UserError(f"Write a question of up to {MAX_QUESTION} characters.")
+        with self._one_at_a_time(user, chat):
+            return self._run(user, chat, {"user": user, "question": question, "plan": None, "matches": [],
+                                          "specs": [], "labels": [], "outcome": None, "trace": []})
 
     def reply(self, user: str, chat: str, waiting_id: str, answer: dict) -> dict:
         """Answer the waiting question: {"codes": [...]}, {"run": True}, {"run": True, "specs": [...]} or {"cancel": True}."""
-        waiting = self.graph.get_state(self._config(user, chat)).interrupts
-        if not waiting or waiting[0].id != waiting_id:
-            raise NotWaiting("this question is no longer waiting for an answer")
-        asked = waiting[0].value
+        with self._one_at_a_time(user, chat):
+            waiting = self.graph.get_state(self._config(user, chat)).interrupts
+            if not waiting or waiting[0].id != waiting_id:
+                raise NotWaiting("This question is no longer waiting for an answer. Ask it again.")
+            return self._run(user, chat, Command(resume=self._checked(waiting[0].value, answer)))
+
+    def count(self, user: str, spec: dict) -> dict:
+        """Count one group from the plain form, without any AI."""
+        try:
+            spec = self.service.validate(spec)
+        except QueryError as error:
+            raise UserError(str(error)) from None
+        return {"cohort": describe(spec, self.vocabulary), "spec": spec, **self.service.count(spec, user)}
+
+    def _checked(self, asked: dict, answer: dict) -> dict:
+        """The user's reply, reduced to what the waiting step expects."""
         if answer.get("cancel") is True:
-            clean = {"cancel": True}
-        elif asked["status"] == "choose":
+            return {"cancel": True}
+        if asked["status"] == "choose":
             codes = answer.get("codes")
             if not isinstance(codes, list) or len(codes) != len(asked["choices"]) or any(
                     code not in [o["code"] for o in choice["options"]] for code, choice in zip(codes, asked["choices"])):
-                raise ValueError("pick one of the listed options for each term")
-            clean = {"codes": codes}
-        elif answer.get("run") is True:
+                raise UserError("Pick one of the listed options for each term.")
+            return {"codes": codes}
+        if answer.get("run") is True:
             specs = answer.get("specs", [count["spec"] for count in asked["counts"]])
             if not isinstance(specs, list) or len(specs) != len(asked["counts"]):
-                raise ValueError(f"expected {len(asked['counts'])} filter specs")
-            clean = {"specs": [self.service.validate(spec) for spec in specs]}
-        else:
-            raise ValueError("confirm or cancel the counts")
-        return self._run(user, chat, Command(resume=clean))
+                raise UserError(f"Send {len(asked['counts'])} sets of filters.")
+            try:
+                return {"specs": [self.service.validate(spec) for spec in specs]}
+            except QueryError as error:
+                raise UserError(str(error)) from None
+        raise UserError("Confirm or cancel the counts.")
+
+    @contextmanager
+    def _one_at_a_time(self, user: str, chat: str):
+        """A double click must not run a question twice, or replace it while it is being counted."""
+        key = json.dumps([user, chat])
+        with self._lock:
+            if key in self._busy:
+                raise Busy("Your previous question in this chat is still being worked on.")
+            self._busy.add(key)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._busy.discard(key)
 
     def _config(self, user: str, chat: str) -> dict:
         # The user is part of the key, so nobody can open or confirm another user's chat.
@@ -139,7 +181,7 @@ class Copilot:
             return {}
         answer = interrupt({"status": "choose", "choices": [
             {"text": m["text"], "kind": m["kind"], "more": len(m["codes"]) > MAX_OPTIONS,
-             "options": [{"code": c, "label": self.vocabulary.label(m["kind"], c)} for c in m["codes"][:MAX_OPTIONS]]}
+             "options": [{"code": c, "label": self.vocabulary.shown(m["kind"], c)} for c in m["codes"][:MAX_OPTIONS]]}
             for m in unsure.values()]})
         if answer.get("cancel"):
             return {"outcome": {"status": "cancelled"}}
@@ -160,8 +202,10 @@ class Copilot:
         return {"trace": trace, "specs": specs}
 
     def _confirm(self, state: State) -> dict:
-        ignored = [*state["plan"]["cannot_express"], *left_out(state["question"], state["specs"], self.vocabulary)]
-        answer = interrupt({"status": "confirm", "ignored": list(dict.fromkeys(ignored)), "counts": [
+        ignored = list(dict.fromkeys(state["plan"]["cannot_express"]))
+        ignored += [part for part in left_out(state["question"], state["specs"], self.vocabulary)
+                    if not any(part.lower() in said.lower() for said in ignored)]
+        answer = interrupt({"status": "confirm", "ignored": ignored, "counts": [
             {"label": step["label"], "cohort": describe(spec, self.vocabulary), "spec": spec}
             for step, spec in zip(state["plan"]["steps"], state["specs"])]})
         if answer.get("cancel"):
@@ -185,4 +229,4 @@ class Copilot:
 def _no_ai(error: Exception) -> dict:
     """The app shows the plain form for these: counting never depends on the AI."""
     reason = str(error) if isinstance(error, LLMUnavailable) else "the AI could not turn this question into filters"
-    return {"status": "no_ai", "message": f"I can't read free-text questions right now: {reason}."}
+    return {"status": "no_ai", "message": f"I can't read free-text questions right now: {reason}. You can still count with the filters."}

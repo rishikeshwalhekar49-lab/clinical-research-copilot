@@ -1,0 +1,18 @@
+# Render start-up settings. Not deployed yet. Still missing before it can go online:
+# loading the store at start-up, and saving the guard history outside Render's disk, which is wiped at every restart.
+services:
+  - type: web
+    name: clinical-research-copilot
+    runtime: python
+    plan: free
+    buildCommand: pip install . && cd web && npm ci && npm run build
+    startCommand: python -m copilot.server
+    healthCheckPath: /api/health
+    autoDeploy: false
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: GROQ_API_KEY
+        sync: false

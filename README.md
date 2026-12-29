@@ -58,11 +58,24 @@ curl -XPOST localhost:8080/count -H 'X-Client: alice' \
 Cohort spec keys: `condition` (SNOMED), `drug` (generic name), `min_age_at_first_drug`,
 `max_age_at_first_drug`, `lab` `{code, op, value, after_first_drug}`, `gender`.
 
+## Website (on your own computer)
+
+After running the pipeline above:
+
+```bash
+pip install .
+python -m copilot.serving                    # the small store the website uses, output/serving.db
+cd web && npm ci && npm run build && cd ..   # needs Node 22.12 or newer
+python -m copilot.server                     # http://localhost:8000
+```
+
+Questions in your own words need a Groq key in `.env` (copy `.env.example`). The filter form works without one.
+
 ## Tests
 
 ```bash
-pip install "pydantic>=2.7,<3" "langgraph>=1.3,<2" "openai>=3.76,<4"   # needed by copilot/, not by cdp/
-python -m unittest discover -s tests -v     # 71 tests, made-up data and a fake AI, about 2 s
+pip install .                               # needed by copilot/, not by cdp/
+python -m unittest discover -s tests -v     # 83 tests, made-up data and a fake AI, about 2 s
 ```
 
 ## Layout
@@ -87,6 +100,10 @@ copilot/llm.py          one checked JSON answer from a model, with retries and a
 copilot/agents.py       the Planner and the Query agent: prompts, schemas and checks
 copilot/describe.py     a filter spec in words, and what a question asked that it leaves out
 copilot/flow.py         the LangGraph flow: plan, look up terms, write filters, confirm, count
+copilot/serving.py      builds the small store the website uses, without anything counting does not need
+copilot/api.py          the web API and the signed user cookie
+copilot/server.py       starts the website
+web/                    the page (Vite + React)
 ```
 
 Data: Coherent Data Set, MITRE, CC BY 4.0. The data is not included in this repo.

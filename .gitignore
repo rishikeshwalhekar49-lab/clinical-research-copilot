@@ -10,3 +10,5 @@ coherent-clinical-data-csv/
 .env
 .venv/
 guard_log.json
+node_modules/
+web/dist/

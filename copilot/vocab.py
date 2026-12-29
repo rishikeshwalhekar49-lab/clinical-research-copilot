@@ -58,6 +58,8 @@ class Vocabulary:
 
     @classmethod
     def from_store(cls, db: sqlite3.Connection, k: int) -> Vocabulary:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'vocabulary'").fetchone():
+            return cls._from_serving_store(db, k)
         # MIN() keeps the choice stable for the few lab codes that have two spellings.
         conditions = db.execute("""SELECT snomed_code, MIN(description) FROM conditions
                                    GROUP BY snomed_code HAVING COUNT(DISTINCT patient_id) >= ?""", (k,))
@@ -73,12 +75,25 @@ class Vocabulary:
                     "drug": {name: name for name, who in sorted(takers.items()) if len(who) >= k},
                     "lab": {code: f"{name}{LAB_SPECIMEN.get(code, '')} ({unit})" for code, name, unit in labs}})
 
+    @classmethod
+    def _from_serving_store(cls, db: sqlite3.Connection, k: int) -> Vocabulary:
+        terms: dict[str, dict[str, str]] = {kind: {} for kind in KINDS}
+        for kind, code, label, built_for in db.execute("SELECT kind, code, label, k FROM vocabulary"):
+            if built_for != k:
+                raise RuntimeError(f"this store was built for groups of {built_for} or more, not {k}; build it again")
+            terms[kind][code] = label
+        return cls(terms)
+
     def terms(self, kind: str) -> dict[str, str]:
         """{code or name to put in a spec: readable label}"""
         return dict(self._terms[kind])
 
     def label(self, kind: str, code: str) -> str:
         return self._terms[kind][code]
+
+    def shown(self, kind: str, code: str) -> str:
+        """The label for people: no "(disorder)" tags, but labs keep their unit."""
+        return self._terms[kind][code] if kind == "lab" else plain(self._terms[kind][code])
 
     def problem(self, spec: dict) -> str | None:
         """Why a spec uses a term we do not offer, worded so an agent can fix it."""
