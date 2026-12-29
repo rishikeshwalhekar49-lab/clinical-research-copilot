@@ -61,8 +61,8 @@ Cohort spec keys: `condition` (SNOMED), `drug` (generic name), `min_age_at_first
 ## Tests
 
 ```bash
-pip install "pydantic>=2.7,<3"              # needed by copilot/, not by cdp/
-python -m unittest discover -s tests -v     # 41 tests, made-up data only, about 1 s
+pip install "pydantic>=2.7,<3" "langgraph>=1.3,<2" "openai>=3.76,<4"   # needed by copilot/, not by cdp/
+python -m unittest discover -s tests -v     # 71 tests, made-up data and a fake AI, about 2 s
 ```
 
 ## Layout
@@ -82,6 +82,11 @@ copilot/vocab.py        searchable terms; terms shared by fewer than 10 patients
 copilot/audit.py        can a user's answers be combined to count a small group?
 copilot/guard_state.py  what each user was already told, in SQLite
 copilot/guard.py        GuardedQueryService: all of the above around cdp's QueryService
+copilot/synonyms.py     everyday words and brand names for vocabulary terms
+copilot/llm.py          one checked JSON answer from a model, with retries and a fallback model
+copilot/agents.py       the Planner and the Query agent: prompts, schemas and checks
+copilot/describe.py     a filter spec in words, and what a question asked that it leaves out
+copilot/flow.py         the LangGraph flow: plan, look up terms, write filters, confirm, count
 ```
 
 Data: Coherent Data Set, MITRE, CC BY 4.0. The data is not included in this repo.
