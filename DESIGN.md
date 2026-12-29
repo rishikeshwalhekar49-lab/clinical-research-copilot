@@ -45,7 +45,9 @@ report). The answer is 66 shifted and 66 unshifted, and a regression test checks
 
 **Own feature: differencing guard.** Suppressing small counts does not stop *A − B* attacks.
 Ask "diabetics on metformin" (15), then "…and female" (14), and the difference is one man. The service keeps each
-client's previously answered cohorts and refuses any new cohort that differs from one of them by 1–9 patients.
+client's previously answered cohorts and refuses any new cohort that differs from one of them by 0–9 patients.
+A difference of 0 is refused too: "43 on metformin" then "43 women on metformin" reveals that all of them are women.
+Asking the same question again is still allowed.
 *Where the idea came from:* MediBot (my earlier project) locks an account after repeated failed logins. It watches
 the *sequence* of requests rather than each one alone, and this guard applies the same idea to queries.
 
@@ -56,7 +58,7 @@ the nearest 5; (4) limit how many filters one query may combine; (5) audit-log e
 review high-entropy query patterns.
 
 ## Limits and what we left out
-- The guard is saved to `guard_log.json` beside the database, so it holds across CLI calls and restarts, but it is keyed by client name: a new name starts fresh. It compares pairs only, so combining three or more overlapping answers needs the budget and noise described above.
+- The guard is saved to `guard_log.json` beside the database, so it holds across CLI calls and restarts, but it is keyed by client name: a new name starts fresh. It compares pairs only. The multi-user service in `copilot/` adds a check over three or more answers (`copilot/audit.py`) and keeps the history in SQLite.
 - The generic-name rules fit this dataset's 164 descriptions. A real system would use RxNorm's ingredient relation (RxNav API), which we skipped to stay offline.
 - The unit table covers the labs we saw with mixed units. An unseen unit is rejected rather than guessed.
 - Race and ethnicity are kept for research but are quasi-identifiers. The k ≥ 10 rule is the main guard.

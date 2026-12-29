@@ -7,8 +7,13 @@ count back, never a row. Three safety layers:
    points at one person (an ID, a name, an exact birth date) is refused.
 2. Small-cell suppression: a count under K (10) is never shown, including 0.
 3. Differencing guard (own feature): a count is also refused when its cohort
-   differs from a cohort this client was already told about by 1 to K-1
+   differs from a cohort this client was already told about by fewer than K
    patients, because subtracting the two answers would expose that handful.
+   That includes a difference of 0: "43 on metformin" then "43 women on
+   metformin" would reveal that every one of them is a woman.
+
+Checking and recording happen under one lock, so two simultaneous requests
+cannot both be checked against a history that misses the other one.
 
 Cohort spec (all keys optional, all combined with AND):
 {
@@ -27,6 +32,7 @@ import datetime as dt
 import hashlib
 import json
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
@@ -50,6 +56,24 @@ class QueryError(ValueError):
     pass
 
 
+def spec_key(spec: dict) -> str:
+    """One text form per question, so asking the same thing again is recognised."""
+    s = dict(spec)
+    if "drug" in s:
+        s["drug"] = s["drug"].strip().lower()
+    if "lab" in s:
+        lab = {**s["lab"], "value": float(s["lab"]["value"])}
+        if not lab.get("after_first_drug"):
+            lab.pop("after_first_drug", None)
+        s["lab"] = lab
+    return json.dumps(s, sort_keys=True)
+
+
+def refusal(code: str, reason: str) -> dict:
+    """`code` is for programs: "invalid" can be fixed and retried, the privacy codes must not be."""
+    return {"ok": False, "refused": True, "count": None, "code": code, "reason": reason}
+
+
 class QueryService:
     def __init__(self, db_path: Path | str, k: int = K_MIN, audit: bool = True,
                  guard_log: Path | str | None = None):
@@ -59,6 +83,7 @@ class QueryService:
         # client -> list of (frozenset(cohort), spec) already answered
         self._answered: dict[str, list[tuple[frozenset, dict]]] = {}
         self.log: list[dict] = []
+        self._lock = threading.RLock()
         # Optional persisted memory for the differencing guard, so it also works across separate
         # CLI calls and server restarts. Cohorts are stored as short hashes of the pseudonyms.
         self.guard_log = Path(guard_log) if guard_log else None
@@ -153,29 +178,65 @@ class QueryService:
         cohort = set.intersection(*sets) if sets else set()
         return cohort
 
+    # ---------------------------------------------------------- guard
+    # Subclasses can keep the history elsewhere by overriding the next three methods.
+    def _exclusive(self):
+        """Held from reading the history until the answer is recorded."""
+        return self._lock
+
+    def _history(self, client: str) -> list[tuple[frozenset, dict]]:
+        return self._answered.get(client, [])
+
+    def _remember(self, client: str, cohort: frozenset, spec: dict) -> None:
+        self._answered.setdefault(client, []).append((cohort, spec))
+        self._save_guard()
+
+    def _prepare(self, spec: dict) -> tuple[dict, frozenset]:
+        """Validated spec and its cohort as short hashes. Raises QueryError."""
+        spec = self.validate(spec)
+        return spec, frozenset(hashlib.sha256(p.encode()).hexdigest()[:12] for p in self._cohort(spec))
+
+    def _refusal(self, spec: dict, cohort: frozenset, history: list[tuple[frozenset, dict]]) -> dict | None:
+        """Why this cohort's count must not be shown, or None if it may be."""
+        if len(cohort) < self.k:
+            return refusal("small_count", f"fewer than {self.k} patients match; small counts are never shown")
+        if self._already_answered(spec, cohort, history):
+            return None
+        if any(len(cohort ^ prev) < self.k for prev, _ in history):
+            return refusal("too_close",
+                           f"this cohort differs from one you already asked about by fewer than {self.k} "
+                           f"patients, so the two answers together could single someone out")
+        return None
+
+    @staticmethod
+    def _already_answered(spec, cohort, history) -> bool:
+        key = spec_key(spec)
+        return any(prev == cohort and spec_key(prev_spec) == key for prev, prev_spec in history)
+
     # ---------------------------------------------------------- public
+    def check(self, spec: dict, client: str = "default") -> dict:
+        """Dry run: {"ok": True} if count() would answer now, else the refusal. Shows and records no count."""
+        try:
+            spec, cohort = self._prepare(spec)
+        except QueryError as e:
+            return refusal("invalid", str(e))
+        with self._exclusive():
+            return self._refusal(spec, cohort, self._history(client)) or {"ok": True}
+
     def count(self, spec: dict, client: str = "default") -> dict:
         started = time.time()
         try:
-            self.validate(spec)
+            spec, cohort = self._prepare(spec)
         except QueryError as e:
-            return self._done(client, spec, {"ok": False, "refused": True, "reason": str(e)}, started)
-        cohort = frozenset(hashlib.sha256(p.encode()).hexdigest()[:12] for p in self._cohort(spec))
-        n = len(cohort)
-        if n < self.k:
-            res = {"ok": False, "refused": True, "count": None,
-                   "reason": f"fewer than {self.k} patients match; small counts are never shown"}
-            return self._done(client, spec, res, started)
-        for prev, prev_spec in self._answered.get(client, []):
-            diff = len(cohort ^ prev)
-            if 0 < diff < self.k:
-                res = {"ok": False, "refused": True, "count": None,
-                       "reason": (f"this cohort differs from one you already asked about by fewer than {self.k} "
-                                  f"patients, so the two answers together could single someone out")}
-                return self._done(client, spec, res, started)
-        self._answered.setdefault(client, []).append((cohort, spec))
-        self._save_guard()
-        return self._done(client, spec, {"ok": True, "count": n}, started)
+            return self._done(client, spec, refusal("invalid", str(e)), started)
+        with self._exclusive():
+            history = self._history(client)
+            res = self._refusal(spec, cohort, history)
+            if res is None:
+                res = {"ok": True, "count": len(cohort)}
+                if not self._already_answered(spec, cohort, history):
+                    self._remember(client, cohort, spec)
+        return self._done(client, spec, res, started)
 
     def _done(self, client, spec, res, started):
         if self.audit:
