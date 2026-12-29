@@ -81,6 +81,7 @@ class LLM:
                     raise LLMUnavailable("the AI key was rejected") from None
                 if _is_wrong_answer(error):
                     event |= {"outcome": "wrong_answer", "problem": _explain(error)}
+                    text = text or _rejected(error)
                     mistakes += 1
                     if mistakes > 1:
                         raise LLMBadAnswer(event["problem"]) from None
@@ -125,7 +126,20 @@ def _is_wrong_answer(error: Exception) -> bool:
 def _explain(error: Exception) -> str:
     if isinstance(error, ValidationError):
         return "; ".join(f"{'.'.join(map(str, e['loc'])) or 'answer'}: {e['msg']}" for e in error.errors()[:5])
-    return "the JSON did not match the schema" if isinstance(error, openai.APIError) else str(error)[:500]
+    if isinstance(error, openai.APIError):      # Groq names the exact field at the end of its message
+        _, found, detail = str(_body(error).get("message", "")).partition("Error: ")
+        return f"the JSON did not match the schema{': ' * bool(found)}{detail[:500]}"
+    return str(error)[:500]
+
+
+def _rejected(error: Exception) -> str:
+    """What the model had written when Groq itself rejected it."""
+    return str(_body(error).get("failed_generation") or "")
+
+
+def _body(error: Exception) -> dict:
+    body = getattr(error, "body", None)
+    return body if isinstance(body, dict) else {}
 
 
 def _name(error: openai.APIError) -> str:

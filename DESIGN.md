@@ -60,6 +60,8 @@ review high-entropy query patterns.
 ## Limits and what we left out
 - The guard is saved to `guard_log.json` beside the database, so it holds across CLI calls and restarts, but it is keyed by client name: a new name starts fresh. It compares pairs only. The multi-user service in `copilot/` adds a check over three or more answers (`copilot/audit.py`) and keeps the history in SQLite.
 - The Guardian's AI review (`copilot/guardian.py`) is an extra, not the guarantee. It can only object. If the AI service is down, the rules decide alone and the page says so. It can miss a disguised question about one person; the rules still never show a group under 10.
+- The AI can misread a question, so the user confirms every group in words before it is counted, and code compares the question with the filters: terms, numbers, "women", "men" and "adults" that were dropped are listed. Other dropped words can still slip through.
+- Filters can only add conditions. A question that leaves patients out ("never took metformin") is refused, because dropping the "never" would count exactly the wrong patients.
 - Website users are recognised by a signed cookie, without sign-in. Someone who clears cookies, or several people who pool their answers, start with a fresh history.
 - The generic-name rules fit this dataset's 164 descriptions. A real system would use RxNorm's ingredient relation (RxNav API), which we skipped to stay offline.
 - The unit table covers the labs we saw with mixed units. An unseen unit is rejected rather than guessed.

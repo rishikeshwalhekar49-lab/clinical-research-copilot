@@ -8,6 +8,7 @@ Nothing is counted before the user confirms, and what runs is exactly what was s
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -22,7 +23,7 @@ from langgraph.types import Command, interrupt
 from cdp.query import QueryError
 
 from . import agents
-from .describe import describe, left_out
+from .describe import describe, exclusions, left_out
 from .guard import GuardedQueryService
 from .guardian import Guardian
 from .llm import LLM, LLMBadAnswer, LLMUnavailable
@@ -43,6 +44,10 @@ def _quiet(event: dict) -> None:
     pass
 
 
+_LIMIT = re.compile(r"\s*(?:[<>=≥≤]|\b(?:above|over|under|below|at least|at most|(?:more|less|greater|higher|lower) than|of)\b|"
+                    r"(?<=\s)\d).*$", re.IGNORECASE)
+
+
 class State(TypedDict, total=False):
     user: str
     question: str
@@ -50,7 +55,6 @@ class State(TypedDict, total=False):
     plan: dict | None
     matches: list[list[dict]]   # per count: {"text", "kind", "codes", "sure"}
     specs: list[dict]
-    labels: list[str | None]    # None once the user has edited that count
     review: dict | None         # see Guardian.review
     outcome: dict | None
     trace: list[dict]
@@ -94,7 +98,7 @@ class Copilot:
             raise UserError(f"Write a question of up to {MAX_QUESTION} characters.")
         with self._one_at_a_time(user, chat):
             return self._run(user, chat, {"user": user, "question": question, "plan": None, "matches": [],
-                                          "specs": [], "labels": [], "review": None, "outcome": None, "trace": []}, emit)
+                                          "specs": [], "review": None, "outcome": None, "trace": []}, emit)
 
     def reply(self, user: str, chat: str, waiting_id: str, answer: dict, emit: Emit = _quiet) -> dict:
         """Answer the waiting question: {"codes": [...]}, {"run": True}, {"run": True, "specs": [...]} or {"cancel": True}."""
@@ -192,10 +196,21 @@ class Copilot:
 
     def _look_up(self, state: State) -> dict:
         started, matches, problems = time.monotonic(), [], []
+        # Checked in code too: when an AI misses a "never", the count is of exactly the wrong patients.
+        excluded = _words(" ".join([*exclusions(state["question"]),
+                                    *(part for part in state["plan"]["cannot_express"] if exclusions(part))]))
         for step in state["plan"]["steps"]:
             found = {}
             for term in step["terms"]:
+                if term["kind"] in ("gender", "age"):       # the Query agent reads these from the question
+                    continue
+                if term["excluded"] or _words(term["text"]) & excluded:
+                    problems.append(f"I can't leave patients out, so I can't count those who never had or took "
+                                    f"\"{term['text']}\". Count the whole group, then the group with it, and compare.")
+                    continue
                 match = self.vocabulary.match(term["kind"], term["text"])
+                if not match.codes and term["kind"] == "lab":       # "HbA1c above 7": the number is not part of the name
+                    match = self.vocabulary.match("lab", _LIMIT.sub("", term["text"]))
                 if not match.codes:
                     problems.append(f"I can't count by \"{term['text']}\": it is not in this dataset, or too few "
                                     f"patients have it to show anything about them.")
@@ -231,7 +246,9 @@ class Copilot:
         trace = list(state["trace"])
         counts = [{"question": step["question"],
                    "terms": [{"kind": m["kind"], "code": m["codes"][0], "said": m["text"],
-                              "label": self.vocabulary.label(m["kind"], m["codes"][0])} for m in found]}
+                              "label": self.vocabulary.label(m["kind"], m["codes"][0])} for m in found],
+                   "also": [agents.NOT * term["excluded"] + term["text"] for term in step["terms"]
+                            if term["kind"] in ("gender", "age")]}
                   for step, found in zip(state["plan"]["steps"], state["matches"])]
         try:
             specs = agents.write_specs(self.llm, state["question"], counts, self.service.validate,
@@ -244,14 +261,13 @@ class Copilot:
         ignored = list(dict.fromkeys(state["plan"]["cannot_express"]))
         ignored += [part for part in left_out(state["question"], state["specs"], self.vocabulary)
                     if not any(part.lower() in said.lower() for said in ignored)]
-        answer = interrupt({"status": "confirm", "ignored": ignored, "counts": [
-            {"label": step["label"], "cohort": describe(spec, self.vocabulary), "spec": spec}
-            for step, spec in zip(state["plan"]["steps"], state["specs"])]})
+        leaves_out = [part for part in exclusions(state["question"])
+                      if not any(part.lower() in said.lower() or said.lower() in part.lower() for said in ignored)]
+        answer = interrupt({"status": "confirm", "ignored": ignored, "leaves_out": leaves_out, "counts": [
+            {"cohort": describe(spec, self.vocabulary), "spec": spec} for spec in state["specs"]]})
         if answer.get("cancel"):
             return {"outcome": {"status": "cancelled"}}
-        labels = [step["label"] if new == old else None
-                  for step, old, new in zip(state["plan"]["steps"], state["specs"], answer["specs"])]
-        return {"specs": answer["specs"], "labels": labels}
+        return {"specs": answer["specs"]}
 
     def _review(self, state: State) -> dict:
         trace = list(state["trace"])
@@ -260,8 +276,7 @@ class Copilot:
 
     def _count(self, state: State) -> dict:
         trace = list(state["trace"])
-        results = self._decide(state["user"], state["specs"], state["review"], _recorder(trace))
-        counts = [{"label": label or result["cohort"], **result} for label, result in zip(state["labels"], results)]
+        counts = self._decide(state["user"], state["specs"], state["review"], _recorder(trace))
         return {"trace": trace, "outcome": {"status": "answered", "counts": counts, "reviewed_by": state["review"]["by"]},
                 "earlier": [*state.get("earlier", []), *(c["cohort"] for c in counts)][-EARLIER:]}
 
@@ -276,6 +291,10 @@ def _recorder(trace: list[dict], emit: Emit | None = None) -> Emit:
         emit(event)
 
     return record
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"\w{4,}", text.lower()))
 
 
 def _no_ai(error: Exception) -> dict:

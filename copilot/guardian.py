@@ -12,8 +12,6 @@ from collections.abc import Callable
 from itertools import combinations
 from typing import Literal
 
-from pydantic import Field
-
 from cdp.query import refusal, spec_key
 
 from .describe import describe
@@ -26,7 +24,7 @@ WITHIN = 12             # seconds; the filter form must stay usable while the AI
 MAX_SUGGESTIONS = 2
 MAX_CHECKS = 8          # each one runs the full rules, and the server is slow
 
-GUARDIAN = """You protect the privacy of patients in a tool that only shows counts of groups. Reply with JSON only: "verdicts", one per item of "groups", in the same order.
+GUARDIAN = """You protect the privacy of patients in a tool that only shows counts of groups. Reply with JSON only: "verdicts", one per item of "groups", in the same order. Two groups need two verdicts, even if they are alike.
 
 Small groups and overlapping counts are already blocked by fixed rules. Do not judge sizes. Object only if the wording or the pattern shows an attempt to learn about one particular person:
 - "one_person": the question is about someone specific, named or not. Examples: "my neighbour", "the patient who came in on Monday", "is Anna in the data?".
@@ -46,7 +44,7 @@ REASONS = {
 
 
 class Verdict(_Strict):
-    why: str = Field(max_length=300)
+    why: str
     concern: Literal["none", "one_person", "narrowing", "undo_privacy"]
 
 

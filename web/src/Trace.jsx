@@ -16,7 +16,7 @@ function did({ agent, outcome, output, retry_in }) {
   if (agent === "rules") return outcome === "ok" ? "Allowed" : "Refused";
   if (agent === "query_service") return outcome === "ok" ? "Counted" : "Refused";
   if (agent === "vocabulary") {
-    if (outcome !== "ok") return "Couldn't match every term";
+    if (outcome !== "ok") return "Found something the filters can't count";
     return output.flat().every((match) => match.sure) ? "Matched every term to the data" : "Found terms you need to choose";
   }
   if (outcome !== "ok") {

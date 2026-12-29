@@ -4,23 +4,24 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from copilot.describe import exclusions
 from copilot.flow import Copilot, NotWaiting
 from copilot.guard import GuardedQueryService
 from copilot.vocab import Vocabulary
 from tests.clinic import DIABETES, HYPERTENSION, build_store
-from tests.fake_groq import PLANNER, FakeGroq, error, says
+from tests.fake_groq import PLANNER, QUERY, FakeGroq, error, says
 
 A1C = "4548-4"
 QUESTION = "How many adults with diabetes who started metformin later had an HbA1c above 5.7%?"
 
 
-def term(kind, text):
-    return {"kind": kind, "text": text}
+def term(kind, text, excluded=False):
+    return {"kind": kind, "text": text, "excluded": excluded}
 
 
 def plan(*steps, request="count", cannot_express=()):
     return says({"request": request, "cannot_express": list(cannot_express),
-                 "steps": [{"label": f"group {i}", "question": q, "terms": terms} for i, (q, *terms) in enumerate(steps, 1)]})
+                 "steps": [{"question": q, "terms": terms} for q, *terms in steps]})
 
 
 def spec(**filters):
@@ -132,6 +133,66 @@ class FlowTests(unittest.TestCase):
         self.start([RESEARCH_PLAN], [specs(wrong)])
         self.assertEqual(self.copilot.ask("ana", "c1", QUESTION)["ignored"], ["5.7"])
 
+    def test_a_question_that_leaves_patients_out_never_counts_the_opposite_group(self):
+        for question, *plan_parts in [
+                ("Diabetes patients who never took metformin", term("drug", "metformin")),              # the AI missed it
+                ("Diabetes patients who never took metformin", term("drug", "metformin", excluded=True)),
+                ("Patients who didn’t have a heart attack", term("condition", "heart attack")),
+                ("Diabetes patients not yet on any treatment", term("drug", "metformin", excluded=True))]:
+            self.start([plan((question, term("condition", "diabetes"), *plan_parts))])
+            asked = self.copilot.ask("ana", "c1", question)
+            self.assertEqual(asked["status"], "cannot_count", question)
+            self.assertIn("I can't leave patients out", asked["message"])
+        self.start([plan(("Everyone on it", term("drug", "metformin")), cannot_express=["not taking metformin"])])
+        self.assertEqual(self.copilot.ask("ana", "c1", "Everybody off it")["status"], "cannot_count")
+
+    def test_an_exclusion_the_filters_may_cover_is_pointed_out(self):
+        under_80 = plan(("On metformin and under 80", term("drug", "metformin"), term("age", "under 80", excluded=True)))
+        self.start([under_80], [specs(spec(drug="metformin", max_age_at_first_drug=79))])
+        asked = self.copilot.ask("ana", "c1", "Who took metformin, not counting those aged 80 or older?")
+        self.assertEqual((asked["leaves_out"], asked["ignored"]), (["not counting those aged"], []))
+
+    def test_ordinary_questions_raise_no_exclusion_warning(self):
+        for question in ("HbA1c no more than 7", "not older than 40", "non-small cell lung cancer", "What do we know?"):
+            self.assertEqual(exclusions(question), [], question)
+        for question in ("no diabetes", "without asthma", "isn't on metformin", "ISN’T ON METFORMIN", "all except men"):
+            self.assertEqual(len(exclusions(question)), 1, question)
+
+    def test_a_lab_named_together_with_its_limit_is_found(self):
+        for text in ("HbA1c > 5.7%", "HbA1c above 5.7", "hba1c of at least 5.7 %", "HbA1c 5.7", "HbA1c≥5.7"):
+            self.start([plan((QUESTION, term("condition", "diabetes"), term("drug", "metformin"), term("lab", text)))],
+                       [specs(RESEARCH_SPEC)])
+            self.assertEqual(self.copilot.ask("ana", "c1", QUESTION)["status"], "confirm", text)
+
+    def test_a_dropped_gender_is_corrected(self):
+        women = plan(("Women on metformin", term("gender", "women"), term("drug", "metformin")))
+        self.start([women], [specs(spec(drug="metformin")), specs(spec(drug="metformin", gender="F"))])
+        asked = self.copilot.ask("ana", "c1", "Women on metformin")
+        self.assertEqual(asked["counts"][0]["cohort"], "Female patients who took metformin")
+        not_men = plan(("Without men", term("gender", "men", excluded=True), term("drug", "metformin")))
+        self.start([not_men], [specs(spec(drug="metformin", gender="M")), specs(spec(drug="metformin", gender="F"))])
+        asked = self.copilot.ask("ana", "c1", "Metformin, excluding men")
+        self.assertEqual((asked["counts"][0]["cohort"], asked["ignored"]), ("Female patients who took metformin", []))
+
+    def test_a_gender_or_adults_that_both_agents_dropped_is_shown(self):
+        everyone, women, men = spec(drug="metformin"), spec(drug="metformin", gender="F"), spec(drug="metformin", gender="M")
+        adults = spec(drug="metformin", min_age_at_first_drug=18)
+        for question, made, missing in [
+                ("Women on metformin", [everyone], ["women"]), ("Female or male on metformin", [everyone], []),
+                ("Compare men and women on metformin", [men, women], []), ("Compare men and women on metformin", [men], ["women"]),
+                ("Metformin excluding men", [women], []), ("Adults on metformin", [everyone], ["adults"]),
+                ("Adults on metformin", [adults], []), ("Management of metformin", [everyone], [])]:
+            self.start([plan(*[(question, term("drug", "metformin"))] * len(made))], [specs(*made)])
+            self.assertEqual(self.copilot.ask("ana", "c1", question)["ignored"], missing, question)
+
+    def test_gender_and_age_are_not_looked_up_as_conditions(self):
+        self.start([plan(("Women over 65 on metformin", term("gender", "women"), term("age", "over 65"), term("drug", "metformin")))],
+                   [specs(spec(drug="metformin", gender="F", min_age_at_first_drug=66))])
+        asked = self.copilot.ask("ana", "c1", "Women over 65 on metformin")
+        self.assertEqual(asked["counts"][0]["cohort"], "Female patients who took metformin, aged 66 or older at the first dose")
+        self.assertEqual([t["kind"] for t in self.fake.data(QUERY)[0]["counts"][0]["terms"]], ["drug"])
+        self.assertEqual(self.fake.data(QUERY)[0]["counts"][0]["also"], ["women", "over 65"])
+
     def test_a_similar_spelling_is_asked_about(self):
         self.start([plan(("q", term("drug", "metfromin")))], [specs(spec(drug="metformin"))])
         asked = self.copilot.ask("ana", "c1", "Who took metfromin?")
@@ -176,7 +237,7 @@ class FlowTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.copilot.reply("ana", "c1", asked["id"], {"run": True, "specs": bad})
         done = self.copilot.reply("ana", "c1", asked["id"], {"run": True, "specs": [{"drug": "Metformin", "gender": "female"}]})
-        self.assertEqual((done["counts"][0]["label"], done["counts"][0]["count"]),
+        self.assertEqual((done["counts"][0]["cohort"], done["counts"][0]["count"]),
                          ("Female patients who took metformin", 43))
 
     def test_a_new_chat_does_not_reset_the_guard(self):

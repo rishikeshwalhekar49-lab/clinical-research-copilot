@@ -34,6 +34,12 @@ export default function Waiting({ asked, busy, onReply }) {
         <p className="warning">These parts of your question are not included: {asked.ignored.join("; ")}.</p>
       )}
 
+      {!choosing && asked.leaves_out.length > 0 && (
+        <p className="warning">
+          Your question says “{asked.leaves_out.join("” and “")}”. Check that the group above really leaves those patients out.
+        </p>
+      )}
+
       <div className="actions">
         <button disabled={busy || (choosing && codes.some((code) => !code))}
           onClick={() => onReply(choosing ? { codes } : { run: true })}>

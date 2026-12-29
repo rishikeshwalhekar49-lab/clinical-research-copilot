@@ -78,7 +78,7 @@ the tokens and any retries. The steps can be downloaded as JSON.
 
 ```bash
 pip install .                               # needed by copilot/, not by cdp/
-python -m unittest discover -s tests -v     # 108 tests, made-up data and a fake AI, about 3 s
+python -m unittest discover -s tests -v     # 116 tests, made-up data and a fake AI, about 3 s
 ```
 
 ## Layout

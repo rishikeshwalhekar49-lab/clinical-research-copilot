@@ -1,6 +1,7 @@
 """The filter spec: the only thing an agent may produce to ask for a count."""
 from __future__ import annotations
 
+import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
@@ -18,6 +19,17 @@ class LabFilter(_Strict):
     op: Literal[">", ">=", "<", "<=", "="]
     value: Annotated[float, Field(strict=True)]
     after_first_drug: bool = Field(False, description="only results on a later day than the first dose; needs a drug")
+
+
+_WOMEN = re.compile(r"\b(?:wom[ae]n|females?|girls?|lad(?:y|ies))\b", re.IGNORECASE)
+_MEN = re.compile(r"\b(?:m[ae]n|males?|boys?|gentlem[ae]n)\b", re.IGNORECASE)
+
+
+def genders_in(text: str) -> set[str]:
+    """Which genders some words mention: {"F"}, {"M"}, both or none."""
+    if text.strip().upper() in ("F", "M"):
+        return {text.strip().upper()}
+    return {gender for gender, words in (("F", _WOMEN), ("M", _MEN)) if words.search(text)}
 
 
 def _gender(value: object) -> object:

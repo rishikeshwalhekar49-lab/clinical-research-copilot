@@ -91,6 +91,16 @@ class ClientTests(unittest.TestCase):
                 with self.assertRaises(LLMBadAnswer):
                     self.ask(FakeGroq(small=[reply, reply]))
 
+    def test_groqs_own_rejection_is_passed_on_exactly(self):
+        rejected = httpx2.Response(400, json={"error": {
+            "message": "Generated JSON does not match the expected schema. Error: '/name' must be one of 'blue'",
+            "code": "json_validate_failed", "failed_generation": '{"name": "teal"}'}})
+        fake = FakeGroq(small=[rejected, says({"name": "blue"})])
+        self.ask(fake)
+        wrote, told = fake.requests[1]["messages"][-2:]
+        self.assertEqual(wrote, {"role": "assistant", "content": '{"name": "teal"}'})
+        self.assertIn("'/name' must be one of 'blue'", told["content"])
+
     def test_without_a_key_nothing_is_called(self):
         with mock.patch.dict(os.environ, {"GROQ_API_KEY": ""}):
             with self.assertRaisesRegex(LLMUnavailable, "no AI key"):

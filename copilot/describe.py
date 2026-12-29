@@ -5,8 +5,13 @@ from __future__ import annotations
 import re
 
 from .agents import terms_in
+from .models import genders_in
 from .vocab import Vocabulary, plain
 
+# "no more than 7" compares; it leaves nobody out.
+_COMPARES = r"\b(?:no|not)\s+(?:more|less|fewer|greater|higher|lower|older|younger|above|below|over|under|later|earlier)\b"
+_NEGATIONS = (r"\b(?:never|not|no|none|neither|nor|without|except|excluding|excludes?|excluded|minus|lacks?|lacking|free of|"
+              r"other than|rather than|apart from|cannot|\w+n['’]t)\b(?:\s+[^\s,.;?!]+){0,3}")
 _OPS = {">": "above", ">=": "at or above", "<": "below", "<=": "at or below", "=": "equal to"}
 
 
@@ -33,7 +38,7 @@ def describe(spec: dict, vocabulary: Vocabulary) -> str:
 
 
 def left_out(question: str, specs: list[dict], vocabulary: Vocabulary) -> list[str]:
-    """Terms and numbers written in the question that no spec uses. A model may drop them without saying so."""
+    """Terms, numbers, "women", "men" and "adults" in the question that no spec uses. A model may drop them silently."""
     used = {item for spec in specs for item in terms_in(spec).items()}
     mentions = vocabulary.mentions(question)
     missing = [", ".join(sorted({plain(vocabulary.label(m.kind, c)) for c in m.codes})) for m in mentions.values()
@@ -46,4 +51,17 @@ def left_out(question: str, specs: list[dict], vocabulary: Vocabulary) -> list[s
     for number in re.findall(r"(?<![\w.])\d+(?:,\d{3})*(?:\.\d+)?(?![\w])", question):
         if float(number.replace(",", "")) not in ages | values and number not in in_terms:
             missing.append(number)
+    wanted = re.sub(_NEGATIONS, " ", question, flags=re.IGNORECASE)     # "excluding men" is not about men
+    genders, filtered = genders_in(wanted), {spec.get("gender") for spec in specs}
+    if genders and not (len(genders) == 2 and filtered == {None}):      # "men and women" together is everyone
+        missing += [{"F": "women", "M": "men"}[gender] for gender in sorted(genders - filtered)]
+    if re.search(r"\badults?\b", wanted, re.IGNORECASE) and not any(
+            spec.get("min_age_at_first_drug", 0) >= 18 for spec in specs):
+        missing.append("adults")
     return missing
+
+
+def exclusions(question: str) -> list[str]:
+    """Where a question asks to leave patients out, such as "never took metformin". Filters can only add conditions,
+    so dropping such a word counts the opposite group."""
+    return [found.group() for found in re.finditer(_NEGATIONS, re.sub(_COMPARES, " ", question), re.IGNORECASE)]
