@@ -10,8 +10,10 @@ import json
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from .limits import Limits
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -30,8 +32,22 @@ CREATE TABLE IF NOT EXISTS vetoed (
     reason      TEXT NOT NULL,
     PRIMARY KEY (user_id, spec_key)
 );
+-- What each user asked about and what they were told. Asking the same again adds nothing.
+CREATE TABLE IF NOT EXISTS decisions (
+    id          INTEGER PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    decided_at  TEXT NOT NULL,
+    spec        TEXT NOT NULL,
+    outcome     TEXT NOT NULL,     -- "counted", or the code of the refusal
+    count       INTEGER,
+    reason      TEXT,
+    checked_by  TEXT NOT NULL,
+    UNIQUE (user_id, spec, outcome)
+);
+CREATE TABLE IF NOT EXISTS ai_uses (user_id TEXT NOT NULL, used_at TEXT NOT NULL);
 """
 HASH_BYTES = 6
+DAY = timedelta(days=1)
 
 
 def store_fingerprint(store: sqlite3.Connection) -> str:
@@ -57,8 +73,12 @@ class GuardState:
 
     @contextmanager
     def exclusive(self):
-        """One request at a time from reading the history to recording the answer, across threads and processes."""
+        """One request at a time from reading the history to recording the answer, across threads and processes.
+        Can be nested: only the outermost one commits."""
         with self._lock:
+            if self._db.in_transaction:
+                yield
+                return
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 yield
@@ -89,9 +109,54 @@ class GuardState:
         self._db.execute("INSERT INTO answered (user_id, answered_at, spec, cohort) VALUES (?, ?, ?, ?)",
                          (user, _now(), json.dumps(spec, sort_keys=True), _pack(cohort)))
 
+    # ---------------------------------------------------------- what they were told, and how much they used
+    def record(self, user: str, key: str, result: dict, checked_by: str) -> None:
+        row = (user, _now(), key, "counted" if result["ok"] else result["code"], result["count"], result.get("reason"), checked_by)
+        with self.exclusive():      # all threads share one connection: without this, another request's rollback would undo it
+            self._db.execute("INSERT OR IGNORE INTO decisions (user_id, decided_at, spec, outcome, count, reason, checked_by) "
+                             "VALUES (?, ?, ?, ?, ?, ?, ?)", row)
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    def decisions(self, user: str, limit: int) -> list[dict]:
+        """Newest first."""
+        rows = self._db.execute("SELECT decided_at, spec, outcome, count, reason, checked_by FROM decisions "
+                                "WHERE user_id = ? ORDER BY id DESC LIMIT ?", (user, limit)).fetchall()
+        return [{"at": at, "spec": json.loads(spec), "outcome": outcome, "count": count, "reason": reason,
+                 "checked_by": by} for at, spec, outcome, count, reason, by in rows]
+
+    def groups_today(self, user: str) -> int:
+        """How many different groups this user asked about in the last 24 hours."""
+        return self._db.execute("SELECT COUNT(DISTINCT spec) FROM decisions WHERE user_id = ? AND decided_at > ?",
+                                (user, _now(-DAY))).fetchone()[0]
+
+    def ai_left(self, user: str, limits: Limits) -> tuple[int, str]:
+        """How many AI questions this user can still ask, and what stops them after that."""
+        mine, everyones = self._db.execute("SELECT COALESCE(SUM(user_id = ?), 0), COUNT(*) FROM ai_uses WHERE used_at > ?",
+                                           (user, _now(-DAY))).fetchone()
+        own, shared = limits.ai - mine, limits.ai_everyone - everyones
+        shared_for_me = max(min(limits.ai_few - mine, shared), shared - limits.ai_kept)
+        why = f"you have used your {limits.ai} AI questions for the last 24 hours" if own <= shared_for_me else \
+            "today's free AI allowance is used up" if shared <= 0 else \
+            "today's free AI allowance is nearly used up, and the rest is kept for visitors who asked less"
+        return max(0, min(own, shared_for_me)), why
+
+    def take_ai(self, user: str, limits: Limits) -> str | None:
+        """Use up one AI question, or say why this user has none left."""
+        with self.exclusive():
+            self._db.execute("DELETE FROM ai_uses WHERE used_at <= ?", (_now(-DAY),))
+            left, why = self.ai_left(user, limits)
+            if not left:
+                return why
+            self._db.execute("INSERT INTO ai_uses VALUES (?, ?)", (user, _now()))
+        return None
+
+    def give_back_ai(self, user: str) -> None:
+        """Undo the last take_ai, for a question the AI never answered."""
+        with self.exclusive():
+            self._db.execute("DELETE FROM ai_uses WHERE rowid = (SELECT MAX(rowid) FROM ai_uses WHERE user_id = ?)", (user,))
+
+
+def _now(shift: timedelta = timedelta()) -> str:
+    return (datetime.now(timezone.utc) + shift).isoformat(timespec="seconds")
 
 
 def _pack(cohort: frozenset) -> bytes:

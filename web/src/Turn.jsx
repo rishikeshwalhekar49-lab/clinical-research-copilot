@@ -4,7 +4,7 @@ import Trace from "./Trace.jsx";
 import Waiting from "./Waiting.jsx";
 
 /** One question: what was asked, the answer or the reply it needs, and the steps beside it. */
-export default function Turn({ turn, latest, busy, onReply, onCount }) {
+export default function Turn({ turn, latest, busy, onReply, onEdit, onCount }) {
   const item = useRef(null);
   const { question, doing, result, error, steps } = turn;
   useEffect(() => { item.current.scrollIntoView({ block: "nearest" }); }, [steps.length, result, error]);
@@ -14,7 +14,7 @@ export default function Turn({ turn, latest, busy, onReply, onCount }) {
     <li className="turn" ref={item}>
       <div className="said">
         {question && <h2>{question}</h2>}
-        {waiting && !turn.gone && <Waiting asked={result} busy={busy} onReply={onReply} />}
+        {waiting && !turn.gone && <Waiting asked={result} busy={busy} onReply={onReply} onEdit={onEdit} />}
         {waiting && turn.gone && <p>Not counted.</p>}
         {result && !waiting && <Answer result={result} busy={busy} onCount={onCount} />}
         <p role="status" className="note">{turn.busy ? doing : ""}</p>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 /** The two things the copilot asks before it counts: which term was meant, and whether the group is right. */
-export default function Waiting({ asked, busy, onReply }) {
+export default function Waiting({ asked, busy, onReply, onEdit }) {
   const heading = useRef(null);
   const [codes, setCodes] = useState([]);
   useEffect(() => {
@@ -15,6 +15,10 @@ export default function Waiting({ asked, busy, onReply }) {
       <h3 ref={heading} tabIndex={-1}>
         {choosing ? "Which one do you mean?" : asked.counts.length > 1 ? "Are these the right groups?" : "Is this the right group?"}
       </h3>
+
+      {asked.no_ai && (
+        <p>The AI couldn't read this ({asked.no_ai}), so the filters were set from the words in your question. Check them closely.</p>
+      )}
 
       {choosing && asked.choices.map((choice, i) => (
         <fieldset key={choice.text} className="choice">
@@ -45,6 +49,9 @@ export default function Waiting({ asked, busy, onReply }) {
           onClick={() => onReply(choosing ? { codes } : { run: true })}>
           {choosing ? "Continue" : "Count patients"}
         </button>
+        {!choosing && asked.counts.length === 1 && (
+          <button className="quiet" disabled={busy} onClick={() => onEdit(asked.counts[0].spec)}>Change the filters</button>
+        )}
         <button className="quiet" disabled={busy} onClick={() => onReply({ cancel: true })}>Cancel</button>
       </div>
     </section>

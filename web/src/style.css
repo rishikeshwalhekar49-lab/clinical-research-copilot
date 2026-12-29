@@ -28,6 +28,11 @@ h2 { max-width: 40ch; font-size: 1.375rem; line-height: 1.3; font-weight: 600; }
 h3 { font-size: 1.125rem; line-height: 1.3; font-weight: 600; }
 footer { padding-block: 1.5rem 2.5rem; color: var(--muted); font-size: 0.9375rem; }
 main { display: grid; gap: 2rem; }
+main[hidden] { display: none; }
+nav { display: flex; flex: none; flex-wrap: wrap; justify-content: end; align-items: center; gap: 0.5rem 1.25rem; }
+a { color: inherit; text-underline-offset: 0.2em; }
+a:hover { text-decoration-thickness: 2px; }
+nav a { padding-block: 0.6rem; }
 
 .turn { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 23rem); gap: 1.5rem clamp(1.5rem, 4vw, 3.5rem); align-items: start; padding-block: 2rem; scroll-margin-block: 0 11rem; }
 .turn:first-child { padding-top: 0; }
@@ -122,11 +127,26 @@ button.plain:disabled { color: var(--muted); }
 }
 @keyframes draw { from { transform: scaleX(0.08); } }
 
+.history { display: grid; gap: 1rem; }
+.history > p { max-width: 70ch; }
+.history ol { margin-top: 0.75rem; border-bottom: 1px solid var(--line); }
+/* The bar on the left repeats the answers: patients in red, the curtain in blue pleats. */
+.told { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.2rem 1.5rem; padding: 1rem 0 1rem 1.25rem; border-top: 1px solid var(--line); }
+.told::before { content: ""; position: absolute; inset-block: 1rem; left: 0; width: 6px; background: var(--people); }
+.told.private::before { background: repeating-linear-gradient(90deg, var(--curtain) 0 2px, var(--pleat) 2px 4px); }
+.told.private .result { color: var(--pleat); }
+.told strong { font-weight: 600; font-variant-numeric: tabular-nums; }
+.told .reason, .told .note { grid-column: 1 / -1; max-width: 70ch; }
+
 .legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 2rem clamp(1.5rem, 4vw, 3.5rem); }
 .legend p { max-width: 50ch; margin-top: 0.75rem; }
 
 @media (max-width: 56rem) {
   .turn { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 34rem) {
+  header { flex-direction: column; gap: 0.5rem; }
+  .told { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) {
   .curtain, .trace .running::before { animation: none; }

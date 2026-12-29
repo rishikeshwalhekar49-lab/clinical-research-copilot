@@ -37,7 +37,7 @@ def plain(label: str) -> str:
     return re.sub(r"\s*\([^()]*\)$", "", label)
 
 
-def _words(text: str) -> tuple[str, ...]:
+def split_words(text: str) -> tuple[str, ...]:
     words = re.findall(r"[a-z0-9]+", text.lower().replace("'s", "").replace("’s", ""))
     return tuple(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
                  for w in words if w not in _STOP)
@@ -47,14 +47,14 @@ def _loose(words: tuple[str, ...]) -> set[str]:
     return {"cancer" if w in _CANCER else w for w in words}
 
 
-_SYNONYMS = {"condition": {_words(k): v for k, v in CONDITIONS.items()}, "drug": {_words(k): v for k, v in DRUGS.items()},
-             "lab": {_words(k): v for k, v in LABS.items()}}
+_SYNONYMS = {"condition": {split_words(k): v for k, v in CONDITIONS.items()}, "drug": {split_words(k): v for k, v in DRUGS.items()},
+             "lab": {split_words(k): v for k, v in LABS.items()}}
 
 
 class Vocabulary:
     def __init__(self, terms: dict[str, dict[str, str]]):
         self._terms = terms
-        self._index = {kind: {code: _words(plain(label)) for code, label in terms[kind].items()} for kind in KINDS}
+        self._index = {kind: {code: split_words(plain(label)) for code, label in terms[kind].items()} for kind in KINDS}
 
     @classmethod
     def from_store(cls, db: sqlite3.Connection, k: int) -> Vocabulary:
@@ -113,7 +113,7 @@ class Vocabulary:
                 return Match(k, codes, len(codes) == 1)
         for k in kinds:
             known = {w for words in self._index[k].values() for w in words}
-            close = [get_close_matches(w, known, 1, 0.8) if len(w) > 4 else [w] * (w in known) for w in _words(phrase)]
+            close = [get_close_matches(w, known, 1, 0.8) if len(w) > 4 else [w] * (w in known) for w in split_words(phrase)]
             if close and all(close) and (codes := self._find(k, " ".join(c[0] for c in close))):
                 return Match(k, codes, False)
         return Match(kind, (), False)
@@ -122,8 +122,8 @@ class Vocabulary:
         if phrase.strip().lower() in self._terms[kind]:
             return (phrase.strip().lower(),)
         index, found = self._index[kind], {}
-        for option in _SYNONYMS[kind].get(_words(phrase), phrase).split("|"):
-            words = _words(option)
+        for option in _SYNONYMS[kind].get(split_words(phrase), phrase).split("|"):
+            words = split_words(option)
             if not words:
                 continue
             exact = [code for code, label in index.items() if sorted(label) == sorted(words)]
@@ -132,7 +132,7 @@ class Vocabulary:
 
     def mentions(self, text: str) -> dict[str, Match]:
         """{phrase: match} for vocabulary terms and synonyms written out in a text, longest first."""
-        words = _words(text)
+        words = split_words(text)
         found, taken = {}, set()
         for size in range(min(8, len(words)), 0, -1):
             for i in range(len(words) - size + 1):

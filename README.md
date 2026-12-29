@@ -74,11 +74,15 @@ Questions in your own words need a Groq key in `.env` (copy `.env.example`). The
 Beside each answer the page shows every step live: which agent or tool ran, what it received and returned, the time,
 the tokens and any retries. The steps can be downloaded as JSON.
 
+If the AI is down or a visitor has used up their daily AI questions, a word matcher sets the filters from the question,
+and the page lists every word it did not use. The privacy history page shows each visitor everything they were told or
+refused, and what is left of their daily limits. The limits can be changed in `.env`.
+
 ## Tests
 
 ```bash
 pip install .                               # needed by copilot/, not by cdp/
-python -m unittest discover -s tests -v     # 116 tests, made-up data and a fake AI, about 3 s
+python -m unittest discover -s tests -v     # 137 tests, made-up data and a fake AI, about 3 s
 ```
 
 ## Layout
@@ -96,18 +100,20 @@ cdp/badinputs.py  made-up folder with planted bad inputs + attack queries
 copilot/models.py       the filter spec agents may produce (Pydantic)
 copilot/vocab.py        searchable terms; terms shared by fewer than 10 patients are hidden
 copilot/audit.py        can a user's answers be combined to count a small group?
-copilot/guard_state.py  what each user was already told, in SQLite
+copilot/guard_state.py  what each user was already told or refused, and how much they used, in SQLite
+copilot/limits.py       daily limits per visitor, and the AI questions kept back for others
 copilot/guard.py        GuardedQueryService: all of the above around cdp's QueryService
 copilot/synonyms.py     everyday words and brand names for vocabulary terms
 copilot/llm.py          one checked JSON answer from a model, with retries and a fallback model
 copilot/agents.py       the Planner and the Query agent: prompts, schemas and checks
+copilot/fallback.py     reads a question without any AI
 copilot/describe.py     a filter spec in words, and what a question asked that it leaves out
 copilot/guardian.py     the Privacy Guardian: rules, then an AI that can only object; safer alternatives
 copilot/flow.py         the LangGraph flow: plan, look up terms, write filters, confirm, review, count
 copilot/serving.py      builds the small store the website uses, without anything counting does not need
 copilot/api.py          the web API: live steps as server-sent events, and the signed user cookie
 copilot/server.py       starts the website
-web/                    the page (Vite + React): the chat, the live steps and the filter form
+web/                    the page (Vite + React): the chat, the live steps, the filter form and the privacy history
 ```
 
 Data: Coherent Data Set, MITRE, CC BY 4.0. The data is not included in this repo.

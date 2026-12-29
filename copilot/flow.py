@@ -3,6 +3,8 @@
 plan (AI) -> look up terms -> [ask the user which term] -> write filters (AI) -> ask the user to confirm
 -> Guardian review (rules, then AI) -> count
 
+If the AI is down or used up, code reads the question instead (fallback.py) and goes straight to the confirmation.
+
 Nothing is counted before the user confirms, and what runs is exactly what was shown to them.
 """
 from __future__ import annotations
@@ -22,7 +24,7 @@ from langgraph.types import Command, interrupt
 
 from cdp.query import QueryError
 
-from . import agents
+from . import agents, fallback
 from .describe import describe, exclusions, left_out
 from .guard import GuardedQueryService
 from .guardian import Guardian
@@ -30,6 +32,7 @@ from .llm import LLM, LLMBadAnswer, LLMUnavailable
 
 MAX_QUESTION = 500
 MAX_OPTIONS = 8
+HISTORY = 200       # rows on the privacy history page
 EARLIER = 3         # how many confirmed counts of this chat the Planner sees, in words and without numbers
 
 INDIVIDUAL = "I can only count groups of patients. I never show lists, records or details of single patients."
@@ -55,6 +58,8 @@ class State(TypedDict, total=False):
     plan: dict | None
     matches: list[list[dict]]   # per count: {"text", "kind", "codes", "sure"}
     specs: list[dict]
+    ai_allowed: bool            # this question was within the daily AI limits
+    no_ai: str | None           # why the question was read without AI, if it was
     review: dict | None         # see Guardian.review
     outcome: dict | None
     trace: list[dict]
@@ -86,8 +91,9 @@ class Copilot:
             graph.add_node(name, step)
         graph.add_edge(START, names[0])
         for name, following in zip(names, [*names[1:], END]):
-            graph.add_conditional_edges(name, lambda state, to=following: END if state["outcome"] else to,
-                                        list({following, END}))
+            graph.add_conditional_edges(name, lambda state, to=following: END if state["outcome"] else
+                                        "confirm" if to == "look_up" and state["specs"] else to,
+                                        list({following, "confirm", END}))
         self.graph = graph.compile(checkpointer=checkpointer or InMemorySaver())
 
     # ---------------------------------------------------------- called by the app
@@ -98,7 +104,8 @@ class Copilot:
             raise UserError(f"Write a question of up to {MAX_QUESTION} characters.")
         with self._one_at_a_time(user, chat):
             return self._run(user, chat, {"user": user, "question": question, "plan": None, "matches": [],
-                                          "specs": [], "review": None, "outcome": None, "trace": []}, emit)
+                                          "specs": [], "ai_allowed": True, "no_ai": None,
+                                          "review": None, "outcome": None, "trace": []}, emit)
 
     def reply(self, user: str, chat: str, waiting_id: str, answer: dict, emit: Emit = _quiet) -> dict:
         """Answer the waiting question: {"codes": [...]}, {"run": True}, {"run": True, "specs": [...]} or {"cancel": True}."""
@@ -116,17 +123,30 @@ class Copilot:
             raise UserError(str(error)) from None
         trace: list[dict] = []
         record = _recorder(trace, emit)
-        review = self.guardian.review(user, [spec], None, record)
+        review = self.guardian.review(user, [spec], None, record, lambda: self._ai_limit(user) is None)
         return {"status": "answered", "counts": self._decide(user, [spec], review, record), "reviewed_by": review["by"],
                 "trace": trace}
+
+    def history(self, user: str) -> dict:
+        """The privacy history page: what this user was told, and what is left of the daily limits."""
+        limits, state = self.service.limits, self.service.state
+        return {"entries": [{"cohort": describe(entry.pop("spec"), self.vocabulary), **entry}
+                            for entry in state.decisions(user, HISTORY)],
+                "counts": {"left": max(0, limits.counts - state.groups_today(user)), "of": limits.counts},
+                "ai": {"left": state.ai_left(user, limits)[0], "of": limits.ai} if self.llm.client else None}
+
+    def _ai_limit(self, user: str) -> str | None:
+        return self.service.state.take_ai(user, self.service.limits) if self.llm.client else None
 
     def _decide(self, user: str, specs: list[dict], review: dict, record) -> list[dict]:
         """Refuse what the review refused, count the rest, then look for alternatives to whatever was refused."""
         results = []
         for spec, refused in zip(specs, review["refusals"]):
             started, result = time.monotonic(), refused
-            if not refused:
-                result = self.service.count(spec, user)
+            if refused:
+                self.service.record(spec, user, refused, review["by"])
+            else:
+                result = self.service.count(spec, user, review["by"])
                 record({"agent": "query_service", "tool": "count", "outcome": "ok" if result["ok"] else result["code"],
                         "input": spec, "output": result, "ms": round((time.monotonic() - started) * 1000)})
             results.append({"cohort": describe(spec, self.vocabulary), "spec": spec, **result})
@@ -185,11 +205,15 @@ class Copilot:
     # ---------------------------------------------------------- steps
     def _plan(self, state: State) -> dict:
         trace = list(state["trace"])
+        if limit := self._ai_limit(state["user"]):
+            return {**self._without_ai(state, trace, limit), "ai_allowed": False}
         try:
             plan = agents.plan(self.llm, state["question"], state.get("earlier", [])[-EARLIER:],
                                _recorder(trace))
         except (LLMUnavailable, LLMBadAnswer) as error:
-            return {"trace": trace, "outcome": _no_ai(error)}
+            if isinstance(error, LLMUnavailable):
+                self.service.state.give_back_ai(state["user"])
+            return self._without_ai(state, trace, _why(error))
         outcome = None if plan.request == "count" else \
             {"status": "declined", "message": INDIVIDUAL if plan.request == "individual" else OTHER}
         return {"trace": trace, "plan": plan.model_dump(), "outcome": outcome}
@@ -254,8 +278,24 @@ class Copilot:
             specs = agents.write_specs(self.llm, state["question"], counts, self.service.validate,
                                        _recorder(trace))
         except (LLMUnavailable, LLMBadAnswer) as error:
-            return {"trace": trace, "outcome": _no_ai(error)}
+            return self._without_ai(state, trace, _why(error))
         return {"trace": trace, "specs": specs}
+
+    def _without_ai(self, state: State, trace: list[dict], why: str) -> dict:
+        started, reading = time.monotonic(), fallback.read(state["question"], self.vocabulary)
+        try:
+            specs = [self.service.validate(spec) for spec in reading.specs] if reading else []
+        except QueryError:
+            specs = []
+        _recorder(trace)({"agent": "fallback", "tool": "read_question", "outcome": "ok" if specs else "not_understood",
+                          "input": {"question": state["question"], "why_no_ai": why},
+                          "output": {"specs": specs, "not_used": reading.unread} if specs else None,
+                          "ms": round((time.monotonic() - started) * 1000)})
+        if specs:
+            return {"trace": trace, "specs": specs, "no_ai": why, "plan": {"cannot_express": reading.unread}}
+        return {"trace": trace, "outcome": {"status": "no_ai", "message": (
+            f"The AI can't read this right now: {why}. Reading it without AI didn't work either, so please set the "
+            f"filters yourself.")}}
 
     def _confirm(self, state: State) -> dict:
         ignored = list(dict.fromkeys(state["plan"]["cannot_express"]))
@@ -263,7 +303,8 @@ class Copilot:
                     if not any(part.lower() in said.lower() for said in ignored)]
         leaves_out = [part for part in exclusions(state["question"])
                       if not any(part.lower() in said.lower() or said.lower() in part.lower() for said in ignored)]
-        answer = interrupt({"status": "confirm", "ignored": ignored, "leaves_out": leaves_out, "counts": [
+        answer = interrupt({"status": "confirm", "ignored": ignored, "leaves_out": leaves_out,
+                            "no_ai": state["no_ai"], "counts": [
             {"cohort": describe(spec, self.vocabulary), "spec": spec} for spec in state["specs"]]})
         if answer.get("cancel"):
             return {"outcome": {"status": "cancelled"}}
@@ -271,7 +312,8 @@ class Copilot:
 
     def _review(self, state: State) -> dict:
         trace = list(state["trace"])
-        review = self.guardian.review(state["user"], state["specs"], state["question"], _recorder(trace))
+        review = self.guardian.review(state["user"], state["specs"], state["question"], _recorder(trace),
+                                      lambda: state["ai_allowed"])
         return {"trace": trace, "review": review}
 
     def _count(self, state: State) -> dict:
@@ -297,7 +339,5 @@ def _words(text: str) -> set[str]:
     return set(re.findall(r"\w{4,}", text.lower()))
 
 
-def _no_ai(error: Exception) -> dict:
-    """The app shows the plain form for these: counting never depends on the AI."""
-    reason = str(error) if isinstance(error, LLMUnavailable) else "the AI could not turn this question into filters"
-    return {"status": "no_ai", "message": f"I can't read free-text questions right now: {reason}. You can still count with the filters."}
+def _why(error: Exception) -> str:
+    return str(error) if isinstance(error, LLMUnavailable) else "the AI could not turn this question into filters"

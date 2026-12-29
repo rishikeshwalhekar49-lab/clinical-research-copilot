@@ -14,6 +14,7 @@ import uvicorn
 from .api import create_app
 from .flow import Copilot
 from .guard import GuardedQueryService
+from .limits import Limits
 from .llm import LLM, load_env
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -38,7 +39,8 @@ def main() -> None:
     store = Path(os.environ.get("STORE_DB") or ROOT / "output" / "serving.db")
     if not store.is_file():
         sys.exit(f"{store} does not exist. Build it with: python -m copilot.serving")
-    service = GuardedQueryService(store, os.environ.get("GUARD_DB") or ROOT / "output" / "guard.db")
+    service = GuardedQueryService(store, os.environ.get("GUARD_DB") or ROOT / "output" / "guard.db",
+                                  limits=Limits.from_env())
     app = create_app(Copilot(service, LLM.from_env()), session_secret(on_render), ROOT / "web" / "dist", https=on_render)
     # One worker: questions waiting for confirmation are kept in memory. Render sets WEB_CONCURRENCY, so say it here.
     uvicorn.run(app, host="0.0.0.0" if on_render else "127.0.0.1", workers=1, access_log=False,

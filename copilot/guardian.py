@@ -56,9 +56,11 @@ class Guardian:
     def __init__(self, service: GuardedQueryService, llm: LLM):
         self.service, self.llm = service, llm
 
-    def review(self, user: str, specs: list[dict], question: str | None, record: Callable[[dict], None]) -> dict:
-        """{"refusals": one refusal or None per validated spec, "by": who checked: "rules", "rules_and_ai" or
-        "rules_ai_down"}. None means no objection so far: the count is still decided by QueryService.count()."""
+    def review(self, user: str, specs: list[dict], question: str | None, record: Callable[[dict], None],
+               may_ask_ai: Callable[[], bool] = lambda: True) -> dict:
+        """{"refusals": one refusal or None per validated spec, "by": who checked: "rules", "rules_and_ai",
+        "rules_ai_down" or "rules_ai_limit"}. None means no objection so far: the count is still decided by
+        QueryService.count()."""
         refusals = [self._rules(user, spec, record) for spec in specs]
         earlier = self.service.state.asked(user)
         known = {spec_key(spec) for spec in earlier}
@@ -66,6 +68,8 @@ class Guardian:
         open_ = [i for i, spec in enumerate(specs) if refusals[i] is None and spec_key(spec) not in known]
         if not open_ or (question is None and not earlier):
             return {"refusals": refusals, "by": "rules"}
+        if not may_ask_ai():
+            return {"refusals": refusals, "by": "rules_ai_limit"}
 
         words = self.service.vocabulary
         data = {"question": question, "groups": [describe(specs[i], words) for i in open_],

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Curtain } from "./Answer.jsx";
 import FilterForm from "./FilterForm.jsx";
+import History from "./History.jsx";
 import Turn from "./Turn.jsx";
 import { run, start } from "./api.js";
 
@@ -18,11 +19,20 @@ export default function App() {
   const [turns, setTurns] = useState([]);       // oldest first
   const [byFilters, setByFilters] = useState(false);
   const [question, setQuestion] = useState("");
+  const [filters, setFilters] = useState({ version: 0, spec: {} });     // a new version fills the form again
+  const [page, setPage] = useState(location.hash);
   const next = useRef(0);
 
   useEffect(() => {
     start().then((got) => { setInfo(got); setByFilters(!got.ai); }, (e) => setError(e.message));
   }, []);
+
+  useEffect(() => {
+    const go = () => { setPage(location.hash); scrollTo(0, 0); };
+    addEventListener("hashchange", go);
+    return () => removeEventListener("hashchange", go);
+  }, []);
+  const history = page === "#history";
 
   const busy = turns.some((turn) => turn.busy);
   const change = (key, how) => setTurns((old) => old.map((turn) => (turn.key === key ? { ...turn, ...how(turn) } : turn)));
@@ -60,6 +70,12 @@ export default function App() {
     work(turn.key, "reply", { chat: chat.id, id: turn.result.id, ...answer });
   }
 
+  function edit(turn, spec) {
+    reply(turn, { cancel: true });
+    setFilters(({ version }) => ({ version: version + 1, spec }));
+    setByFilters(true);
+  }
+
   return (
     <>
       <header>
@@ -67,14 +83,18 @@ export default function App() {
           <h1>Clinical Research Copilot</h1>
           <p>Count patients who fit a description. If an answer could point to one person, it stays behind the curtain.</p>
         </div>
-        {turns.length > 0 && (
-          <button className="plain" disabled={busy} onClick={() => { setTurns([]); setChat({ id: crypto.randomUUID() }); }}>
-            New chat
-          </button>
-        )}
+        <nav>
+          {info && (history ? <a href="#">Back to your questions</a> : <a href="#history">Privacy history</a>)}
+          {turns.length > 0 && !history && (
+            <button className="plain" disabled={busy} onClick={() => { setTurns([]); setChat({ id: crypto.randomUUID() }); }}>
+              New chat
+            </button>
+          )}
+        </nav>
       </header>
 
-      <main>
+      {history && <main>{info ? <History /> : error && <p role="alert" className="warning">{error}</p>}</main>}
+      <main hidden={history}>
         {error && <p role="alert" className="warning">{error}</p>}
 
         {turns.length === 0 && !chat.first && (
@@ -85,7 +105,7 @@ export default function App() {
           <ol className="turns" aria-label="Questions and answers">
             {turns.map((turn, i) => (
               <Turn key={turn.key} turn={turn} latest={i === turns.length - 1} busy={busy}
-                onReply={(answer) => reply(turn, answer)} onCount={count} />
+                onReply={(answer) => reply(turn, answer)} onEdit={(spec) => edit(turn, spec)} onCount={count} />
             ))}
           </ol>
         )}
@@ -122,7 +142,7 @@ export default function App() {
               <p className="note">An AI service reads your question, so don't type names or other patient details.</p>
             </div>
 
-            <div hidden={!byFilters}><FilterForm terms={info.terms} busy={busy} onCount={count} /></div>
+            <div hidden={!byFilters}><FilterForm key={filters.version} terms={info.terms} initial={filters.spec} busy={busy} onCount={count} /></div>
           </section>
         )}
 

@@ -13,13 +13,16 @@ from cdp.query import K_MIN, QueryError, QueryService, refusal, spec_key
 
 from .audit import AuditLimit, isolates_small_group
 from .guard_state import GuardState, store_fingerprint
+from .limits import Limits
 from .models import CohortSpec
 from .vocab import Vocabulary
 
 
 class GuardedQueryService(QueryService):
-    def __init__(self, db_path: Path | str, state_path: Path | str, k: int = K_MIN):
+    def __init__(self, db_path: Path | str, state_path: Path | str, k: int = K_MIN,
+                 limits: Limits = Limits()):
         super().__init__(db_path, k=k, audit=False)
+        self.limits = limits
         try:
             self.vocabulary = Vocabulary.from_store(self.db, k)
             self.state = GuardState(state_path, store_fingerprint(self.db))
@@ -45,10 +48,18 @@ class GuardedQueryService(QueryService):
         return spec
 
     def check(self, spec: dict, client: str = "default") -> dict:
-        return self._vetoed(spec, client) or super().check(spec, client)
+        return self._vetoed(spec, client) or self._over_limit(spec, client) or super().check(spec, client)
 
-    def count(self, spec: dict, client: str = "default") -> dict:
-        return self._vetoed(spec, client) or super().count(spec, client)
+    def count(self, spec: dict, client: str = "default", checked_by: str = "rules") -> dict:
+        with self.state.exclusive():        # the answer, its place in the history and the limit belong together
+            result = self._vetoed(spec, client) or self._over_limit(spec, client) or super().count(spec, client)
+            self.record(spec, client, result, checked_by)
+            return result
+
+    def record(self, spec: dict, client: str, result: dict, checked_by: str) -> None:
+        """Keep what the user was told. Refusals count towards the limit too: they also say something about the data."""
+        if result["ok"] or result["code"] not in ("invalid", "daily_limit"):
+            self.state.record(client, spec_key(self.validate(spec)), result, checked_by)
 
     def veto(self, spec: dict, client: str, reason: str) -> dict:
         """Refuse a question to this user from now on, however it is asked again. There is no way to undo it."""
@@ -61,6 +72,16 @@ class GuardedQueryService(QueryService):
         except QueryError:
             return None         # the rules report what is wrong with it
         return refusal("guardian", f"this count was refused to you earlier: {reason}") if reason else None
+
+    def _over_limit(self, spec, client) -> dict | None:
+        try:
+            key = spec_key(self.validate(spec))
+        except QueryError:
+            return None
+        if self.state.groups_today(client) < self.limits.counts or key in map(spec_key, self.state.asked(client)):
+            return None         # an answer the user already has says nothing new
+        return refusal("daily_limit", f"you have asked about {self.limits.counts} different groups in the last 24 hours, "
+                                      f"which is the limit; you can still see the counts you already have")
 
     def _exclusive(self):
         return self.state.exclusive()

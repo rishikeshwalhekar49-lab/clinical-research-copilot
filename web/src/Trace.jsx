@@ -1,11 +1,12 @@
 const WHO = {
   planner: "Planner", vocabulary: "Term lookup", query: "Query agent", rules: "Guardian rules",
-  guardian: "Guardian AI", query_service: "Query service",
+  guardian: "Guardian AI", query_service: "Query service", fallback: "Word matcher",
 };
 const DOING = { planner: "Reading the question", query: "Writing the filters", guardian: "Looking for privacy risks" };
 const FAILED = {
   timeout: "No answer in time", rate_limited: "Too many requests", no_connection: "No connection",
   key_rejected: "The AI key was rejected", wrong_answer: "Sent an answer that failed the checks",
+  skipped: "Skipped, because the AI didn't answer a moment ago",
 };
 const plural = (n, word) => `${n.toLocaleString("en")} ${word}${n === 1 ? "" : "s"}`;
 const seconds = (ms) => (ms < 1 ? "under 1 ms" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
@@ -19,6 +20,7 @@ function did({ agent, outcome, output, retry_in }) {
     if (outcome !== "ok") return "Found something the filters can't count";
     return output.flat().every((match) => match.sure) ? "Matched every term to the data" : "Found terms you need to choose";
   }
+  if (agent === "fallback") return outcome === "ok" ? "Set the filters without AI" : "Couldn't read the question without AI";
   if (outcome !== "ok") {
     return (FAILED[outcome] ?? "The AI service had an error") + (retry_in ? `, trying again in ${retry_in} s` : "");
   }

@@ -16,6 +16,7 @@ async function send(path, body) {
 }
 
 export const start = async () => (await send("start")).json();
+export const history = async () => (await send("history")).json();
 
 /** Post, call onStep for each step of the trace as it happens, and return the final result. */
 export async function run(path, body, onStep) {

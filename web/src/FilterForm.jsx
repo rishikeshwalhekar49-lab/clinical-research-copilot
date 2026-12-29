@@ -3,6 +3,11 @@ import { useState } from "react";
 const EMPTY = { condition: "", drug: "", minAge: "", maxAge: "", gender: "", lab: "", op: ">", value: "", after: false };
 const OPS = { ">": "above", ">=": "at or above", "<": "below", "<=": "at or below", "=": "equal to" };
 
+/** The other way round, to change filters that were already set. */
+function fromSpec({ condition = "", drug = "", gender = "", min_age_at_first_drug: minAge = "", max_age_at_first_drug: maxAge = "", lab }) {
+  return { ...EMPTY, condition, drug, gender, minAge, maxAge, ...(lab && { lab: lab.code, op: lab.op, value: lab.value, after: lab.after_first_drug }) };
+}
+
 function toSpec(form) {
   const spec = {};
   if (form.condition) spec.condition = form.condition;
@@ -23,8 +28,8 @@ function Terms({ options }) {
 }
 
 /** Counts without any AI, so it keeps working when the AI is down. */
-export default function FilterForm({ terms, busy, onCount }) {
-  const [form, setForm] = useState(EMPTY);
+export default function FilterForm({ terms, initial, busy, onCount }) {
+  const [form, setForm] = useState(() => fromSpec(initial));
   const set = (name) => (event) => {
     const { type, checked, value } = event.target;
     setForm({ ...form, [name]: type === "checkbox" ? checked : value });

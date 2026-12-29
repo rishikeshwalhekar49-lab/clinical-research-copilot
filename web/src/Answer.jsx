@@ -29,8 +29,8 @@ function Count({ result, each, busy, onCount }) {
         </>
       ) : (
         <>
-          <p className="number withheld">Kept private</p>
-          <Curtain />
+          <p className="number withheld">{result.code === "daily_limit" ? "Not counted" : "Kept private"}</p>
+          {result.code !== "daily_limit" && <Curtain />}
           <p className="reason">{result.reason[0].toUpperCase() + result.reason.slice(1)}.</p>
           {result.suggestions.length > 0 && (
             <div>
@@ -59,6 +59,9 @@ export default function Answer({ result, busy, onCount }) {
       {result.counts?.map((count, i) => <Count key={i} result={count} each={each} busy={busy} onCount={onCount} />)}
       {result.message && <p>{result.message}</p>}
       {result.status === "cancelled" && <p>Cancelled. Nothing was counted.</p>}
+      {result.reviewed_by === "rules_ai_limit" && (
+        <p className="note">You have no AI checks left today, so only the fixed privacy rules checked this.</p>
+      )}
       {result.reviewed_by === "rules_ai_down" && (
         <p className="note">The AI privacy review wasn't available, so only the fixed privacy rules checked this.</p>
       )}

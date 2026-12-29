@@ -15,8 +15,10 @@ from typing import TypeVar
 import openai
 from pydantic import BaseModel, ValidationError
 
-CALL_TIMEOUT = 20       # seconds for one request
-TOTAL_TIMEOUT = 45      # seconds for one agent, with every retry
+CALL_TIMEOUT = 10       # seconds for one request; answers normally take about one
+TOTAL_TIMEOUT = 25      # seconds for one agent, with every retry
+REST = 30               # seconds an agent is not asked again after every model failed, so nobody waits for nothing
+NEVER_RESTS = {"guardian"}      # skipping it would skip a safeguard, and it has its own short time limit
 MAX_WAIT = 8            # if a model asks us to wait longer, use the next model instead
 TRIES_PER_MODEL = 2
 MAX_TOKENS = 2000       # includes hidden reasoning
@@ -28,6 +30,7 @@ MODELS = {
     "query": "openai/gpt-oss-120b,qwen/qwen3.8-27b",
     "guardian": "qwen/qwen3.8-27b,openai/gpt-oss-120b",
 }
+BUSY = "the AI service is busy or not responding"
 T = TypeVar("T", bound=BaseModel)
 
 
@@ -43,6 +46,7 @@ class LLM:
     def __init__(self, client: openai.OpenAI | None, models: Mapping[str, list[str]], sleep=time.sleep,
                  clock=time.monotonic):
         self.client, self.models, self._sleep, self._clock = client, models, sleep, clock
+        self._rests_until: dict[str, float] = {}
 
     @classmethod
     def from_env(cls) -> LLM:
@@ -60,6 +64,9 @@ class LLM:
         `within` limits the seconds for all attempts together."""
         if self.client is None:
             raise LLMUnavailable("no AI key is configured")
+        if self._clock() < self._rests_until.get(agent, 0):
+            record({"agent": agent, "model": self.models[agent][0], "input": data, "outcome": "skipped", "ms": 0})
+            raise LLMUnavailable(BUSY)
         first = [{"role": "system", "content": instructions},
                  {"role": "user", "content": json.dumps(data, ensure_ascii=False)}]
         messages, models = first, list(self.models[agent])
@@ -101,7 +108,9 @@ class LLM:
                 record(event)
             if wait:
                 self._sleep(wait)
-        raise LLMUnavailable("the AI service is busy or not responding")
+        if agent not in NEVER_RESTS:
+            self._rests_until[agent] = self._clock() + REST
+        raise LLMUnavailable(BUSY)
 
     def _call(self, model: str, messages: list[dict], schema: type[BaseModel], timeout: float, event: dict) -> str:
         # Groq: gpt-oss takes include_reasoning, Qwen can switch reasoning off.

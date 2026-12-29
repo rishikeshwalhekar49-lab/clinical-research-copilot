@@ -62,7 +62,10 @@ review high-entropy query patterns.
 - The Guardian's AI review (`copilot/guardian.py`) is an extra, not the guarantee. It can only object. If the AI service is down, the rules decide alone and the page says so. It can miss a disguised question about one person; the rules still never show a group under 10.
 - The AI can misread a question, so the user confirms every group in words before it is counted, and code compares the question with the filters: terms, numbers, "women", "men" and "adults" that were dropped are listed. Other dropped words can still slip through.
 - Filters can only add conditions. A question that leaves patients out ("never took metformin") is refused, because dropping the "never" would count exactly the wrong patients.
-- Website users are recognised by a signed cookie, without sign-in. Someone who clears cookies, or several people who pool their answers, start with a fresh history.
+- Website users are recognised by a signed cookie, without sign-in. Someone who clears cookies, or several people who pool their answers, start with a fresh history and fresh daily limits.
+- Daily limits: 60 different groups and 25 AI questions per visitor, 90 AI questions for everyone, of which the last 30 are kept for visitors who asked fewer than 5 (`copilot/limits.py`). They stop one heavy visitor, not someone who keeps opening private windows: that can still use up the free AI allowance for the day. Counting with the filters keeps working then.
+- After the last AI question, new groups are checked by the rules alone, without the Guardian's AI review, and the page and the history say so. The rules are the guarantee, so no small group is shown, but a question that closes in on one person is then not noticed as such.
+- Without AI, a word matcher reads the question (`copilot/fallback.py`). It handles one condition, one drug, one lab limit, gender and age, and gives up on anything else. Every word it did not use is shown to the user before the count.
 - The generic-name rules fit this dataset's 164 descriptions. A real system would use RxNorm's ingredient relation (RxNav API), which we skipped to stay offline.
 - The unit table covers the labs we saw with mixed units. An unseen unit is rejected rather than guessed.
 - Race and ethnicity are kept for research but are quasi-identifiers. The k ≥ 10 rule is the main guard.

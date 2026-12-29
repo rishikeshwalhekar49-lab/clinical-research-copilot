@@ -7,7 +7,7 @@ import httpx2
 from pydantic import BaseModel
 
 from copilot.agents import Plan, QueryDraft
-from copilot.llm import LLM, LLMBadAnswer, LLMUnavailable, strict_schema
+from copilot.llm import CALL_TIMEOUT, TOTAL_TIMEOUT, LLM, LLMBadAnswer, LLMUnavailable, strict_schema
 from tests.fake_groq import FALLBACK, PLANNER, FakeGroq, error, says
 
 
@@ -67,11 +67,11 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(len(self.events), 4)
 
     def test_total_time_is_limited(self):
-        slow = (20, httpx2.ReadTimeout("slow"))
+        slow = (CALL_TIMEOUT, httpx2.ReadTimeout("slow"))
         fake = FakeGroq(small=[slow, slow], spare=[slow, slow])
         with self.assertRaises(LLMUnavailable):
             self.ask(fake)
-        self.assertLessEqual(fake.now, 65)      # never starts a call after 45 s
+        self.assertLessEqual(fake.now, TOTAL_TIMEOUT + CALL_TIMEOUT)
         self.assertEqual(len(self.events), 3)
 
     def test_a_bad_key_stops_at_once(self):

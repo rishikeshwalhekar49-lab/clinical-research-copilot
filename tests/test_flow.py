@@ -108,7 +108,9 @@ class FlowTests(unittest.TestCase):
                 asked = self.copilot.ask("ana", "c1", "Diabetes on metformin?")
                 self.assertEqual(asked["counts"][0]["spec"], {"condition": DIABETES, "drug": "metformin"})
                 self.start([both], [specs(bad), specs(bad)])
-                self.assertEqual(self.copilot.ask("ana", "c1", "Diabetes on metformin?")["status"], "no_ai")
+                asked = self.copilot.ask("ana", "c1", "Diabetes on metformin?")
+                self.assertEqual(asked["trace"][-1]["agent"], "fallback", "the AI's filters must not be used")
+                self.assertEqual(asked["counts"][0]["spec"], {"condition": DIABETES, "drug": "metformin"})
 
     def test_filters_the_query_service_rejects_are_corrected(self):
         self.start([plan(("Adults with diabetes", term("condition", "diabetes")))],
@@ -120,7 +122,9 @@ class FlowTests(unittest.TestCase):
     def test_sql_and_ids_from_the_ai_are_rejected(self):
         for bad in ({"sql": "SELECT * FROM patients"}, {**spec(drug="metformin"), "patient_id": "p1"}):
             self.start([ON_METFORMIN], [specs(bad), specs(bad)])
-            self.assertEqual(self.copilot.ask("ana", "c1", "Who took metformin?")["status"], "no_ai")
+            asked = self.copilot.ask("ana", "c1", "Who took metformin?")
+            self.assertEqual((asked["trace"][-1]["agent"], [c["spec"] for c in asked["counts"]]),
+                             ("fallback", [{"drug": "metformin"}]), "only our own reading may be offered")
 
     def test_what_was_left_out_is_shown(self):
         self.start([plan(("Who took metformin?", term("drug", "metformin")), cannot_express=["since 2015"])],
@@ -249,11 +253,33 @@ class FlowTests(unittest.TestCase):
             codes.append(self.copilot.reply("ana", chat, asked["id"], {"run": True})["counts"][0].get("code"))
         self.assertEqual(codes, [None, "too_close"])
 
-    def test_when_the_ai_is_down_the_service_still_counts(self):
+    def test_when_the_ai_is_down_the_question_is_read_without_it(self):
         self.start([error(500)] * 2, spare=[error(500)] * 2)
-        done = self.copilot.ask("ana", "c1", "Who took metformin?")
-        self.assertEqual((done["status"], len(done["trace"])), ("no_ai", 4))
+        asked = self.copilot.ask("ana", "c1", "How many women who died took metformin?")
+        self.assertEqual((asked["status"], len(asked["trace"])), ("confirm", 5))
+        self.assertIn("busy", asked["no_ai"])
+        self.assertEqual(asked["ignored"], ["died"])
+        self.assertEqual(self.answered("ana"), 0, "it still needs the user's confirmation")
+        done = self.copilot.reply("ana", "c1", asked["id"], {"run": True})
+        self.assertEqual(done["counts"][0]["count"], 43)
+
+    def test_when_nothing_can_read_the_question_the_form_is_left(self):
+        self.start([error(500)] * 2, spare=[error(500)] * 2)
+        for question in ("Which patients never took metformin?", "Patients over 500 on metformin"):
+            done = self.copilot.ask("ana", "c1", question)
+            self.assertEqual((done["status"], done["trace"][-1]["outcome"]), ("no_ai", "not_understood"))
         self.assertEqual(self.service.count({"drug": "metformin"}, "ana")["count"], 43)
+
+    def test_an_ai_that_just_failed_is_not_waited_for_again(self):
+        self.start([error(500)] * 2, spare=[error(500)] * 2)
+        self.copilot.ask("ana", "c1", "Who took metformin?")
+        sent = len(self.fake.requests)
+        again = self.copilot.ask("bob", "c1", "Who took lisinopril?")
+        self.assertEqual((again["status"], len(self.fake.requests)), ("confirm", sent))
+        self.fake.now += 31
+        self.fake.replies["small"] = [ON_METFORMIN]
+        self.fake.replies["big"] = [specs(spec(drug="metformin"))]
+        self.assertIsNone(self.copilot.ask("ana", "c2", "Who took metformin?")["no_ai"])
 
     def test_question_length(self):
         self.start()

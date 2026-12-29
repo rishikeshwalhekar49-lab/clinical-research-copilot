@@ -176,6 +176,10 @@ def create_app(copilot: Copilot, secret: bytes, page: Path | str | None = None, 
                                         for code in copilot.vocabulary.terms(kind)), key=lambda t: t["label"].lower())
                           for kind in KINDS}}
 
+    @app.get("/api/history")
+    def history(user: str = Depends(user_id)) -> dict:
+        return copilot.history(user)
+
     @app.post("/api/ask")
     def ask(body: Question, user: str = Depends(user_id)) -> StreamingResponse:
         return stream(lambda emit: copilot.ask(user, body.chat, body.question, emit))
