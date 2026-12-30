@@ -189,6 +189,31 @@ class FlowTests(unittest.TestCase):
         asked = self.copilot.ask("ana", "c1", "Who took metformin since 2015 for diabetes, 1,000 mg?")
         self.assertEqual(asked["ignored"], ["since 2015", "Diabetes", "1,000"])
 
+    def note(self, said, question=QUESTION, lab_after=True):
+        """What the user is told if the Planner says that it could not place `said`."""
+        lab = {**RESEARCH_SPEC["lab"], "after_first_drug": lab_after}
+        self.start([plan((question, term("condition", "diabetes"), term("drug", "metformin"), term("lab", "HbA1c")), cannot_express=[said])],
+                   [specs({**RESEARCH_SPEC, "lab": lab})])
+        return self.copilot.ask("ana", "c1", question)["ignored"]
+
+    def test_an_order_that_is_counted_is_not_reported_as_left_out(self):
+        for said in ("started later", "later", "later had", "started metformin later", "later had HbA1c"):    # the first is from a real run
+            self.assertEqual(self.note(said), [], said)
+        self.assertEqual(self.note("then", "Adults with diabetes on metformin who then had an HbA1c above 5.7"), [])
+
+    def test_an_order_that_may_not_be_counted_is_still_reported(self):
+        self.assertEqual(self.note("started later", lab_after=False), ["started later"], "the filters count results at any time")
+        for said, question in [
+                ("later had", "Adults with diabetes on metformin who later had hypertension and an HbA1c above 5.7"),
+                ("later had", "Adults with diabetes on metformin who later had an HbA1c above 5.7 and hypertension"),
+                ("later started", "Adults with diabetes who later started metformin and had an HbA1c above 5.7"),
+                ("started later", "Adults with diabetes and an HbA1c above 5.7 who started metformin later"),
+                ("started later", "Adults with diabetes who started metformin later and had an HbA1c above 5.7"),
+                ("later", "Adults on metformin with diabetes who later had an HbA1c above 5.7"),
+                ("later", "Adults with diabetes who, after surgery, took metformin and later had an HbA1c above 5.7"),
+                ("later in 2019", QUESTION), ("two years later", QUESTION), ("started", QUESTION), ("since surgery", QUESTION)]:
+            self.assertIn(said, self.note(said, question), question)
+
     def test_a_misread_number_is_shown(self):
         wrong = {**RESEARCH_SPEC, "lab": {**RESEARCH_SPEC["lab"], "value": 7.5}}
         self.start([RESEARCH_PLAN], [specs(wrong)])

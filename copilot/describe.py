@@ -6,7 +6,7 @@ import re
 
 from .agents import terms_in
 from .models import compares, genders_in
-from .vocab import Vocabulary, plain
+from .vocab import Vocabulary, plain, split_words
 
 # "no more than 7" compares; it leaves nobody out.
 _COMPARES = r"\b(?:no|not)\s+(?:more|less|fewer|greater|higher|lower|older|younger|above|below|over|under|later|earlier)\b"
@@ -14,6 +14,9 @@ _NEGATIONS = (r"\b(?:never|not|no|none|neither|nor|without|except|excluding|excl
               r"other than|rather than|apart from|cannot|\w+n['’]t)\b(?:\s+[^\s,.;?!]+){0,3}")
 _LIMIT_WORDS = {"more", "less", "fewer", "older", "younger", "above", "below", "over", "under", "higher", "lower", "greater",
                 "later", "equal"}
+_LATER = re.compile(r"\b(?:later|afterwards|then)\b(?!\s*(?:,|and\b))", re.IGNORECASE)
+_ORDER = re.compile(r"\b(?:later|after|afterwards|then|since|following|while|before|earlier|until|during)\b", re.IGNORECASE)
+_ORDER_ONLY = set("later afterwards then after start started starting had have who and they the".split())
 _OPS = {">": "above", ">=": "at or above", "<": "below", "<=": "at or below", "=": "equal to"}
 
 
@@ -64,6 +67,22 @@ def left_out(question: str, specs: list[dict], vocabulary: Vocabulary) -> list[s
         missing.append('"or" (each group is counted on its own, and a patient can be in both)' if len(specs) > 1 else
                        '"or" (patients have to fit the whole description)')
     return missing
+
+
+def order_is_counted(part: str, question: str, specs: list[dict], vocabulary: Vocabulary) -> bool:
+    """Whether a part the Planner could not place, like "started later", is just the "later" in "took metformin, later had
+    an HbA1c above 7", and the filters do count it. In doubt False: a note too many is better than one too few."""
+    labs, later = [spec["lab"] for spec in specs if "lab" in spec], _LATER.search(question)
+    if not labs or not all(lab.get("after_first_drug") for lab in labs) or not later or len(_ORDER.findall(question)) != 1:
+        return False
+    before, after = question[:later.start()], vocabulary.mentions(question[later.end():])
+    text, drugs = " ".join(split_words(before)), vocabulary.mentions(before)
+    last = max(drugs, key=text.rfind, default=None)
+    # The drug has to stand right before "later" and only the lab after it. Else the order may be about something else.
+    if last is None or drugs[last].kind != "drug" or {match.kind for match in after.values()} != {"lab"}:
+        return False
+    words = set(re.findall(r"\w+", part.lower()))
+    return bool(_ORDER.search(part)) and words <= _ORDER_ONLY | set(last.split()) | {w for phrase in after for w in phrase.split()}
 
 
 def _either(question: str) -> bool:

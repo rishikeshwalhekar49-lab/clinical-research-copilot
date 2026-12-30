@@ -26,7 +26,7 @@ from langgraph.types import Command, interrupt
 from cdp.query import QueryError, spec_key
 
 from . import agents, compare, examples, fallback
-from .describe import describe, exclusions, left_out
+from .describe import describe, exclusions, left_out, order_is_counted
 from .guard import GuardedQueryService
 from .guardian import Guardian
 from .llm import LLM, LLMBadAnswer, LLMUnavailable
@@ -377,7 +377,9 @@ class Copilot:
 
     def _notes(self, state: State) -> dict:
         """What the user has to know about how the question was read, before they confirm and in the report."""
-        ignored = [part for part in dict.fromkeys(state["plan"]["cannot_express"]) if part.strip(" \"'").lower() != "or"]    # see left_out
+        ignored = [part for part in dict.fromkeys(state["plan"]["cannot_express"])
+                   if part.strip(" \"'").lower() != "or"        # see left_out
+                   and not order_is_counted(part, state["question"], state["specs"], self.vocabulary)]
         ignored += [part for part in left_out(state["question"], state["specs"], self.vocabulary)
                     if not any(part.lower() in said.lower() for said in ignored)]
         links, share = self._links(state), asks_for_share(state["question"])

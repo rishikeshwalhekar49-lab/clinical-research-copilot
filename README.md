@@ -152,7 +152,7 @@ The filter form works right away. For questions in your own words, copy `.env.ex
 ### Tests
 
 ```bash
-python -m unittest discover -s tests     # 212 tests, made-up data and a fake AI, a few seconds
+python -m unittest discover -s tests     # 214 tests, made-up data and a fake AI, a few seconds
 npm --prefix web test                    # 5 tests of the report
 ```
 
