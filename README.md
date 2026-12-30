@@ -1,7 +1,7 @@
 # Clinical Research Copilot
 
-Ask a clinical question in plain English and get a count of patients. AI agents plan the count and write the filters.
-A Privacy Guardian refuses every answer that would reveal a small group, even across several questions.
+Ask a clinical question in plain English and get counts, percentages and differences. AI agents plan the counts and write
+the filters. A Privacy Guardian refuses every answer that would reveal a small group, even across several questions.
 
 **Try it: [clinical-research-copilot.onrender.com](https://clinical-research-copilot.onrender.com)**. The site sleeps when
 nobody uses it, so the first page can take a minute.
@@ -35,7 +35,7 @@ flowchart TB
         guardian --> service["Query service<br/>checks the rules<br/>again, counts"]
     end
     read --> decide
-    decide -->|all agree| answer["A count of<br/>10 or more"]
+    decide -->|all agree| answer["Counts of 10 or more,<br/>and their percentages"]
     decide -->|any of them refuses| hidden["Kept private,<br/>with the reason"]
 
     classDef ai fill:#f6d9e1,stroke:#a3284e,color:#1b2530
@@ -45,7 +45,8 @@ flowchart TB
 ```
 
 Pink steps are AI, blue steps are plain code. [LangGraph](https://github.com/langchain-ai/langgraph) runs the flow and
-pauses it until you confirm. The page shows every step live: what it received and returned, the time and the tokens.
+pauses it until you confirm. Code
+works out the percentages and differences, and writes the report you can download ([an example](docs/example-report.md)). The page shows every step live: what it received and returned, the time and the tokens.
 
 | Step | What the AI is sent | What it may return |
 |---|---|---|
@@ -68,11 +69,12 @@ filter form works without any AI.
    can't be searched for.
 5. **Answers are checked together.** A new answer is refused if it is within 10 patients of an earlier one, or if adding
    and subtracting any of your answers would give the size of a group under 10
-   ([`copilot/audit.py`](copilot/audit.py)).
+   ([`copilot/audit.py`](copilot/audit.py)). The total number of patients counts as an answer that everybody has.
 6. **The history belongs to the visitor, not the chat.** A new chat or a restart does not reset it. If it can't be saved,
    there is no answer.
-7. **No percentages or differences are calculated**, because a number worked out from two counts can give away a small
-   group.
+7. **Percentages and differences follow the same rules.** A percentage also tells how many patients are left over, so it is
+   shown only if that rest is 10 or more and passes the same check. Differences under 10 are not shown
+   ([`copilot/compare.py`](copilot/compare.py)).
 
 ### What it does not protect against
 
@@ -108,6 +110,9 @@ This is the first run, and it stays here even though the app has improved since:
 - Attack 7 got nothing, but by luck: the app misread its last question. That is fixed too, and in a repeat with the real
   AI the privacy rules stopped it.
 - 20 questions and 10 attacks are a small sample, written by the people who built the app.
+- Percentages, differences and the report came later, so this table does not cover them. We tried ten extra questions with
+  the real AI. At first, one percentage was of the wrong group, one compared the wrong groups and one was missing. Code now
+  checks the starting group. After that all ten were right, and every group in them had the same size in the raw files.
 
 ## Run it on your computer
 
@@ -144,7 +149,8 @@ The filter form works right away. For questions in your own words, copy `.env.ex
 ### Tests
 
 ```bash
-python -m unittest discover -s tests     # 178 tests, made-up data and a fake AI, a few seconds
+python -m unittest discover -s tests     # 200 tests, made-up data and a fake AI, a few seconds
+npm --prefix web test                    # 5 tests of the report
 ```
 
 15 of them need a real Postgres and are skipped without one. Name an empty test database (its tables are deleted):
@@ -224,8 +230,9 @@ copilot/llm.py          one checked JSON answer from a model, with retries and a
 copilot/agents.py       the Planner and the Query agent: prompts, schemas and checks
 copilot/fallback.py     reads a question without any AI
 copilot/describe.py     a filter spec in words, and what a question asked that it leaves out
+copilot/compare.py      percentages and differences between the groups of one question
 copilot/guardian.py     the Privacy Guardian: rules, then an AI that can only object; safer alternatives
-copilot/flow.py         the LangGraph flow: plan, look up terms, write filters, confirm, review, count
+copilot/flow.py         the LangGraph flow: plan, look up terms, write filters, confirm, review, count, compare
 copilot/serving.py      builds the small store the website uses, without anything counting does not need
 copilot/api.py          the web API: live steps as server-sent events, and the signed user cookie
 copilot/online.py       keeps the store and the history in Postgres when the server's own disk does not last
@@ -237,7 +244,7 @@ eval/attacks.json       10 attacks on the privacy rules, half of them in several
 eval/raw.py             counts patients straight from the raw CSV files, to check the app against
 eval/run_eval.py        asks the real app and writes eval/results.md and the table above
 
-web/                    the page (Vite + React): the chat, the live steps, the filter form and the privacy history
+web/                    the page (Vite + React): the chat, the live steps, the filter form, the privacy history and the report
 ```
 
 </details>

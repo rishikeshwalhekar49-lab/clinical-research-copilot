@@ -57,7 +57,23 @@ privacy budget with differentially private noise (Laplace, ε per query) on ever
 the nearest 5; (4) limit how many filters one query may combine; (5) audit-log every query and
 review high-entropy query patterns.
 
+**Percentages and differences** (`copilot/compare.py`). A percentage of a group also tells how many patients are left over,
+so three things have to hold: both counts were allowed, the rest is 10 or more, and the rest passes the audit as a group of
+its own. A difference between two separate groups is shown from 10 up.
+- *Whether one group is part of another is read from the filters, never from the patients.* Otherwise the app would tell
+  the user that one group happens to lie inside the other.
+- *The rest may equal an earlier answer.* "Share of women" after "how many men" leaves exactly the men. The user can subtract
+  the two counts anyway, so hiding the percentage would protect nothing, and the refusal itself would tell them that the
+  two groups are nearly the same.
+- *The total number of patients is public*, so the guard treats it as an answer every user already has. A group that
+  leaves out fewer than 10 of all patients is refused.
+- *No AI is involved.* The AI only names the groups. Code checks that it starts from the group after "share of".
+
+**The report** is put together in the browser from what the page already showed, so it can't hold anything more. The plan had an
+AI writing it. We left that out: an AI would have to see the counts, and could add things nobody counted.
+
 ## Limits and what we left out
+- Percentages work only between groups of the same question, up to four groups. The word matcher used without AI doesn't read them; the page then lists "the percentage" as not included.
 - The guard is saved to `guard_log.json` beside the database, so it holds across CLI calls and restarts, but it is keyed by client name: a new name starts fresh. It compares pairs only. The multi-user service in `copilot/` adds a check over three or more answers (`copilot/audit.py`) and keeps the history in SQLite.
 - The Guardian's AI review (`copilot/guardian.py`) is an extra, not the guarantee. It can only object. If the AI service is down, the rules decide alone and the page says so. It can miss a disguised question about one person; the rules still never show a group under 10.
 - The AI can misread a question, so the user confirms every group in words before it is counted, and code compares the question with the filters: terms, numbers, "women", "men", "adults" and "or" that were dropped are listed. Other dropped words can still slip through.
@@ -84,3 +100,4 @@ What it got wrong, and what changed:
 6. **Its first date shift (±365 days) could change the answer.** It moved a birthday across 29 February and turned an 18-year-old into a 17-year-old. The real data still gave 66, but only because no one in the cohort sat on that edge. Replaced with whole-year shifts and added a regression test.
 7. **Its differencing guard lived only in memory**, so it did nothing between separate `count` calls. It is now saved to `guard_log.json`.
 8. **The AI inside the app made up a filter.** Asked for patients "60 or younger", it added a minimum age of 18. It happened when attack 7 was repeated after the evaluation. The count was the same with and without it, so no check failed; it was found by reading the description of the group. Code now refuses that limit unless the question asks for adults.
+9. **The AI inside the app took a percentage of the wrong group.** "What share of patients with diabetes took metformin?" became 6.1% of all patients instead of 56.3% of those with diabetes. All tests with the fake AI had passed; it showed up in the first try with the real one. Code now checks the starting group and sends the AI back.

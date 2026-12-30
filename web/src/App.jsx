@@ -4,11 +4,14 @@ import FilterForm from "./FilterForm.jsx";
 import History from "./History.jsx";
 import Turn from "./Turn.jsx";
 import { run, start } from "./api.js";
+import { download } from "./download.js";
+import { inReport, report } from "./report.js";
 
 const EXAMPLES = [
   "How many adults with diabetes who started metformin later had an HbA1c above 5.7%?",
   "How many women have had a heart attack?",
   "Compare men and women who took lisinopril.",
+  "What share of patients with diabetes took metformin?",
 ];
 const COUNTING = "Checking privacy and counting…";
 
@@ -70,6 +73,9 @@ export default function App() {
     work(turn.key, "reply", { chat: chat.id, id: turn.result.id, ...answer });
   }
 
+  const saveReport = () => download(`patient-counts-${new Date().toISOString().slice(0, 10)}.md`, "text/markdown;charset=utf-8",
+    report(turns, info, location.origin));
+
   function edit(turn, spec) {
     reply(turn, { cancel: true });
     setFilters(({ version }) => ({ version: version + 1, spec }));
@@ -85,6 +91,7 @@ export default function App() {
         </div>
         <nav>
           {info && (history ? <a href="#">Back to your questions</a> : <a href="#history">Privacy history</a>)}
+          {turns.some(inReport) && !history && <button className="quiet" disabled={busy} onClick={saveReport}>Download report</button>}
           {turns.length > 0 && !history && (
             <button className="plain" disabled={busy} onClick={() => { setTurns([]); setChat({ id: crypto.randomUUID() }); }}>
               New chat
