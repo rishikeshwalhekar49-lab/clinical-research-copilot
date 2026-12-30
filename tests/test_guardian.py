@@ -146,7 +146,7 @@ class GuardianTests(unittest.TestCase):
         self.service.count({"drug": "metformin", "min_age_at_first_drug": 70}, "ana")       # refused by the rules
         self.form("ana", {"condition": HYPERTENSION})
         self.assertEqual(self.fake.data(GUARDIAN), [{"question": None, "groups": ["Patients with Hypertension"],
-                                                     "earlier_groups": ["Patients who took metformin"]}])
+                                                     "earlier_groups": ["Patients who took metformin"], "verdicts_needed": 1}])
         for secret in ("43", "70", "refused", "small_count"):
             self.assertNotIn(secret, json.dumps(self.fake.data(GUARDIAN)))
 

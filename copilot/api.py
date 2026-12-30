@@ -179,6 +179,7 @@ def create_app(copilot: Copilot, secret: bytes, page: Path | str | None = None, 
             response.set_cookie(COOKIE, users.new_cookie(), max_age=COOKIE_DAYS * 86400, httponly=True,
                                 samesite="lax", secure=https)
         return {"ai": copilot.llm.client is not None, "smallest_group": copilot.service.k,
+                "patients": copilot.service.total,
                 "terms": {kind: sorted(({"code": code, "label": copilot.vocabulary.shown(kind, code)}
                                         for code in copilot.vocabulary.terms(kind)), key=lambda t: t["label"].lower())
                           for kind in KINDS}}

@@ -34,6 +34,7 @@ export default function Waiting({ asked, busy, onReply, onEdit }) {
       ))}
 
       {!choosing && <ul className="groups">{asked.counts.map((c, i) => <li key={i}>{c.cohort}</li>)}</ul>}
+      {!choosing && asked.also && <p>{asked.also}</p>}
       {!choosing && asked.ignored.length > 0 && (
         <p className="warning">These parts of your question are not included: {asked.ignored.join("; ")}.</p>
       )}

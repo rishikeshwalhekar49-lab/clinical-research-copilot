@@ -1,7 +1,7 @@
 """The LangGraph flow for one question:
 
 plan (AI) -> look up terms -> [ask the user which term] -> write filters (AI) -> ask the user to confirm
--> Guardian review (rules, then AI) -> count
+-> Guardian review (rules, then AI) -> count -> work out percentages and differences (code)
 
 If the AI is down or used up, code reads the question instead (fallback.py) and goes straight to the confirmation.
 
@@ -24,12 +24,12 @@ from langgraph.types import Command, interrupt
 
 from cdp.query import QueryError
 
-from . import agents, fallback
+from . import agents, compare, fallback
 from .describe import describe, exclusions, left_out
 from .guard import GuardedQueryService
 from .guardian import Guardian
 from .llm import LLM, LLMBadAnswer, LLMUnavailable
-from .models import compares
+from .models import asks_for_share, compares, genders_in, share_of_everyone
 from .vocab import KINDS, Match
 
 MAX_QUESTION = 500
@@ -41,6 +41,7 @@ INDIVIDUAL = "I can only count groups of patients. I never show lists, records o
 OTHER = ("I can only count patients by condition, drug, age at first dose, gender and lab result. "
          "For example: how many women with diabetes took metformin?")
 
+WORKED_OUT = {"share", "percentage", "percent", "proportion", "fraction", "difference", "the difference"}     # not left out any more
 
 Emit = Callable[[dict], None]        # receives every step of the trace as it happens
 
@@ -60,6 +61,7 @@ class State(TypedDict, total=False):
     plan: dict | None
     matches: list[list[dict]]   # per count: {"text", "kind", "codes", "sure"}
     specs: list[dict]
+    of_everyone: bool           # the question asks for a share of all patients
     ai_allowed: bool            # this question was within the daily AI limits
     no_ai: str | None           # why the question was read without AI, if it was
     review: dict | None         # see Guardian.review
@@ -106,7 +108,7 @@ class Copilot:
             raise UserError(f"Write a question of up to {MAX_QUESTION} characters.")
         with self._one_at_a_time(user, chat):
             return self._run(user, chat, {"user": user, "question": question, "plan": None, "matches": [],
-                                          "specs": [], "ai_allowed": True, "no_ai": None,
+                                          "specs": [], "of_everyone": False, "ai_allowed": True, "no_ai": None,
                                           "review": None, "outcome": None, "trace": []}, emit)
 
     def reply(self, user: str, chat: str, waiting_id: str, answer: dict, emit: Emit = _quiet) -> dict:
@@ -211,7 +213,7 @@ class Copilot:
             return {**self._without_ai(state, trace, limit), "ai_allowed": False}
         try:
             plan = agents.plan(self.llm, state["question"], state.get("earlier", [])[-EARLIER:],
-                               _recorder(trace))
+                               _recorder(trace), self._same)
         except (LLMUnavailable, LLMBadAnswer) as error:
             if isinstance(error, LLMUnavailable):
                 self.service.state.give_back_ai(state["user"])
@@ -226,6 +228,12 @@ class Copilot:
         excluded = _words(" ".join([*exclusions(state["question"]),
                                     *(part for part in state["plan"]["cannot_express"] if exclusions(part))]))
         steps = self._one_of_a_kind(state["question"], state["plan"]["steps"])
+        # "What share of patients ...": all patients together need no count, their number is public.
+        of_everyone = share_of_everyone(state["question"])
+        if of_everyone:
+            steps = [step for step in steps if step["terms"]]
+            if not steps:
+                return {"outcome": {"status": "cannot_count", "message": OTHER}}
         for step in steps:
             found = {}
             for term in step["terms"]:
@@ -253,7 +261,15 @@ class Copilot:
                           "input": [step["terms"] for step in steps], "output": matches,
                           "ms": round((time.monotonic() - started) * 1000)})
         outcome = {"status": "cannot_count", "message": " ".join(dict.fromkeys(problems))} if problems else None
-        return {"trace": trace, "plan": {**state["plan"], "steps": steps}, "matches": matches, "outcome": outcome}
+        return {"trace": trace, "plan": {**state["plan"], "steps": steps}, "matches": matches, "of_everyone": of_everyone,
+                "outcome": outcome}
+
+    def _same(self, term: dict) -> tuple:
+        """Equal for terms that mean the same."""
+        if term["kind"] == "gender" and len(genders := genders_in(term["text"])) == 1:
+            return "gender", term["excluded"], *genders
+        codes = self._match(term).codes if term["kind"] in KINDS else ()
+        return term["kind"], term["excluded"], *(codes or [term["text"].lower()])
 
     def _match(self, term: dict) -> Match:
         match = self.vocabulary.match(term["kind"], term["text"])
@@ -329,15 +345,26 @@ class Copilot:
             f"The AI can't read this right now: {why}. Reading it without AI didn't work either, so please set the "
             f"filters yourself.")}}
 
-    def _confirm(self, state: State) -> dict:
+    def _notes(self, state: State) -> dict:
+        """What the user has to know about how the question was read, before they confirm and in the report."""
         ignored = [part for part in dict.fromkeys(state["plan"]["cannot_express"]) if part.strip(" \"'").lower() != "or"]    # see left_out
         ignored += [part for part in left_out(state["question"], state["specs"], self.vocabulary)
                     if not any(part.lower() in said.lower() for said in ignored)]
+        links, share = self._links(state), asks_for_share(state["question"])
+        if share or links.shares or links.difference:
+            ignored = [part for part in ignored if part.strip(" \"'?.").lower() not in WORKED_OUT and not asks_for_share(part)]
+        if share and not links.shares:
+            ignored.append("the percentage")
         leaves_out = [part for part in exclusions(state["question"])
                       if not any(part.lower() in said.lower() or said.lower() in part.lower() for said in ignored)]
-        answer = interrupt({"status": "confirm", "ignored": ignored, "leaves_out": leaves_out,
-                            "no_ai": state["no_ai"], "counts": [
-            {"cohort": describe(spec, self.vocabulary), "spec": spec} for spec in state["specs"]]})
+        return {"ignored": ignored, "leaves_out": leaves_out, "no_ai": state["no_ai"]}
+
+    def _links(self, state: State) -> compare.Links:
+        return compare.links(state["specs"], state["question"], state["of_everyone"])
+
+    def _confirm(self, state: State) -> dict:
+        answer = interrupt({"status": "confirm", **self._notes(state), "also": compare.announce(self._links(state), self.service.total),
+                            "counts": [{"cohort": describe(spec, self.vocabulary), "spec": spec} for spec in state["specs"]]})
         if answer.get("cancel"):
             return {"outcome": {"status": "cancelled"}}
         return {"specs": answer["specs"]}
@@ -351,8 +378,24 @@ class Copilot:
     def _count(self, state: State) -> dict:
         trace = list(state["trace"])
         counts = self._decide(state["user"], state["specs"], state["review"], _recorder(trace))
-        return {"trace": trace, "outcome": {"status": "answered", "counts": counts, "reviewed_by": state["review"]["by"]},
+        difference = self._work_out(state, counts, _recorder(trace))
+        return {"trace": trace, "outcome": {"status": "answered", "counts": counts, "difference": difference,
+                                            "reviewed_by": state["review"]["by"], **self._notes(state)},
                 "earlier": [*state.get("earlier", []), *(c["cohort"] for c in counts)][-EARLIER:]}
+
+
+    def _work_out(self, state: State, counts: list[dict], record: Emit) -> dict | None:
+        links, specs, started = self._links(state), state["specs"], time.monotonic()
+        if not links.shares and not links.difference:
+            return None
+        difference = compare.work_out(links, counts, self.service.total, self.service.k, lambda whole, part: self.service.rest(
+            state["user"], {} if whole is None else specs[whole], specs[part]))
+        shares = [count["share"] for count in counts if "share" in count]
+        shown = [share["percent"] for share in shares] + ([difference["number"]] if difference else [])
+        record({"agent": "calculator", "tool": "compare", "outcome": "ok" if any(number is not None for number in shown) else "hidden",
+                "input": {"counts": [count["count"] for count in counts], "all_patients": self.service.total},
+                "output": {"shares": shares, "difference": difference}, "ms": round((time.monotonic() - started) * 1000)})
+        return difference
 
 
 def _recorder(trace: list[dict], emit: Emit | None = None) -> Emit:

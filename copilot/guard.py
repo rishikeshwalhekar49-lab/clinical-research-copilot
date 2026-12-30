@@ -5,6 +5,7 @@ and the multi-query audit. Every check can only refuse; none can allow what cdp 
 """
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -25,10 +26,17 @@ class GuardedQueryService(QueryService):
         self.limits = limits
         try:
             self.vocabulary = Vocabulary.from_store(self.db, k)
+            # The number of patients in the data is public, so the guard treats it as an answer everybody has.
+            self._everyone = frozenset(hashlib.sha256(patient.encode()).hexdigest()[:12]        # as in QueryService._prepare
+                                       for (patient,) in self.db.execute("SELECT patient_id FROM patients"))
             self.state = GuardState(state_path, store_fingerprint(self.db), log)
         except BaseException:
             super().close()
             raise
+
+    @property
+    def total(self) -> int:
+        return len(self._everyone)
 
     def close(self) -> None:
         self.state.close()
@@ -55,6 +63,27 @@ class GuardedQueryService(QueryService):
             result = self._vetoed(spec, client) or self._over_limit(spec, client) or super().count(spec, client)
             self.record(spec, client, result, checked_by)
             return result
+
+    def rest(self, client: str, whole: dict, part: dict) -> int | None:
+        """How many patients of `whole` ({} is everyone) are not in `part`: the group that a percentage also tells about.
+        None if it has to stay hidden. Works only with answers this user already has.
+
+        The audit already covered this group when the two were counted, because it is one minus the other. Here it is
+        checked once more as a group of its own. Being close to an earlier answer is no reason to hide it: the user can
+        subtract the two counts anyway, so hiding it would protect nothing and would tell them that it is close.
+        """
+        with self._exclusive():
+            history = self._history(client)
+            told = {spec_key(spec): cohort for cohort, spec in history}
+            around, inside = told.get(spec_key(whole)), told.get(spec_key(part))
+            if around is None or inside is None or not inside < around:
+                return None
+            others = around - inside
+            try:
+                hidden = len(others) < self.k or isolates_small_group([*(cohort for cohort, _ in history), others], self.k)
+            except AuditLimit:
+                hidden = True
+            return None if hidden else len(others)
 
     def record(self, spec: dict, client: str, result: dict, checked_by: str) -> None:
         """Keep what the user was told. Refusals count towards the limit too: they also say something about the data."""
@@ -87,12 +116,15 @@ class GuardedQueryService(QueryService):
         return self.state.exclusive()
 
     def _history(self, client):
-        return self.state.history(client)
+        return [(self._everyone, {}), *self.state.history(client)]
 
     def _remember(self, client, cohort, spec):
         self.state.remember(client, cohort, spec)
 
     def _refusal(self, spec, cohort, history):
+        if len(self._everyone - cohort) < self.k <= len(cohort):
+            return refusal("too_close", f"this is every patient in the data, or all but fewer than {self.k}, so together "
+                                        f"with the total it could single someone out")
         refused = super()._refusal(spec, cohort, history)
         if refused or self._already_answered(spec, cohort, history):
             return refused

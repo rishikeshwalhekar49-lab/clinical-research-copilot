@@ -42,6 +42,26 @@ def compares(question: str) -> bool:
     return bool(_COMPARES.search(question)) and not re.search(r"\bboth\b", question, re.IGNORECASE)
 
 
+_SHARE = re.compile(r"\b(?:what|which) (?:share|percent(?:age)?|proportion|fraction)\b|\bwhat ?%|\bas a (?:share|percentage|proportion)\b|"
+                    r"(?<!\d )(?<!\d)\b(?:share|percent(?:age)?|proportion)s? of\b|(?<!\d )(?<!\d)% of\b", re.IGNORECASE)
+
+
+def asks_for_share(question: str) -> bool:
+    """A percentage of a group. "Above 5.7 percent" is a lab limit."""
+    return bool(_SHARE.search(question))
+
+
+_OF_EVERYONE = re.compile(
+    r"(?:\b(?:share|percent(?:age)?|proportion|fraction)|%) of (?:(?:all|the|our|these) )*(?:patients|people|individuals|subjects|participants|"
+    r"everyone|everybody)\b(?: in (?:this|the|your|our) \w+)?(?!,? (?:with|without|who|whose|that|on|in|from|aged?|taking|using|having|"
+    r"receiving|starting|treated|prescribed|diagnosed|under|over|above|below|older|younger)\b)", re.IGNORECASE)
+
+
+def share_of_everyone(question: str) -> bool:
+    """"What share of patients took metformin?", but not "what share of patients with diabetes took metformin?"."""
+    return bool(_OF_EVERYONE.search(question))
+
+
 def asks_for_adults(text: str) -> bool:
     return bool(_ADULTS.search(text))
 

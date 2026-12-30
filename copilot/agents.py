@@ -5,16 +5,16 @@ them up, and the Query agent may only build filters from the terms that were fou
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
 
 from .llm import LLM
-from .models import CohortSpec, _Strict, asks_for_adults, genders_in
+from .models import CohortSpec, _Strict, asks_for_adults, asks_for_share, genders_in, share_of_everyone
 
 MAX_COUNTS = 4
-NOTHING = {"any", "all", "none", "null", "n/a", "na", "-", "unspecified", "not specified"}     # how a model fills a slot it has no term for
+NOTHING = {"any", "all", "all patients", "everyone", "patients", "none", "null", "n/a", "na", "-", "unspecified", "not specified"}     # how a model fills a slot it has no term for
 NOT = "not: "        # marks a gender or age range that a count leaves out
 
 PLANNER = f"""You plan patient counts for a clinical research tool. Reply with JSON only. Never answer the question yourself.
@@ -22,7 +22,8 @@ PLANNER = f"""You plan patient counts for a clinical research tool. Reply with J
 One count can combine, with AND: one condition, one drug, a range for age at the first dose of that drug, gender (F or M), and one lab result compared with a number (at any time, or only after the first dose).
 
 request: "count" if the question can be answered with counts of patients. "individual" if it wants a list, a record or details of single patients. "other" for anything else.
-steps: the counts needed, at most {MAX_COUNTS}. Usually 1. A comparison or difference needs one count per group. A share or percentage needs two: the whole group, then the part of it. Empty unless request is "count".
+steps: the counts needed, at most {MAX_COUNTS}. One for a plain "how many", one per group for a comparison or difference, two for a share or percentage. Empty unless request is "count".
+  A share or percentage ("what share of A did B?") always needs two counts: first A, then A and B together, so the second repeats every term of the first. A is everything after "share of" up to the main verb. "What share of patients with asthma took aspirin?": first patients with asthma, then patients with asthma who took aspirin. Only if A is just "patients" or "all patients", give one count: B. Shares of two groups need two counts for each group.
 - question: that count as one complete sentence, keeping every filter, number and time order of the original.
 - terms: each condition, drug, lab, gender and age range in that count, in the user's own words. Include a term even if you do not recognise it. "Over 65" is an age, not a condition. For a lab, give only the name of the test: "HbA1c", not "HbA1c above 7".
 - terms.excluded: true if the patients must NOT have that condition or must NOT have taken that drug ("never took", "without", "not on"). Otherwise false.
@@ -77,8 +78,21 @@ class QueryDraft(_Strict):
     specs: list[CohortSpec] = Field(max_length=MAX_COUNTS)
 
 
-def plan(llm: LLM, question: str, earlier: list[str], record: Callable[[dict], None]) -> Plan:
-    return llm.ask("planner", PLANNER, {"question": question, "earlier_counts": earlier}, Plan, record=record)
+def plan(llm: LLM, question: str, earlier: list[str], record: Callable[[dict], None], same: Callable[[dict], Hashable]) -> Plan:
+    """`same` gives equal keys for terms that mean the same, like "women" and "female"."""
+
+    def check(answer: Plan) -> None:
+        # A percentage of the wrong group is worse than none, and models do mix this up.
+        if answer.request != "count" or not asks_for_share(question) or share_of_everyone(question):
+            return
+        groups = [{same(term.model_dump()) for term in step.terms} for step in answer.steps]
+        if not all(groups):
+            raise ValueError('this is not a share of all patients: the first step is the group after "share of", with all its terms')
+        if not any(whole < part for whole in groups for part in groups):
+            raise ValueError('a share needs two steps: the group after "share of", then the same group with every one of its terms '
+                             'repeated and at least one more')
+
+    return llm.ask("planner", PLANNER, {"question": question, "earlier_counts": earlier}, Plan, check, record)
 
 
 def write_specs(llm: LLM, question: str, counts: list[dict], validate: Callable[[dict], dict],

@@ -1,6 +1,8 @@
+import { download } from "./download.js";
+
 const WHO = {
   planner: "Planner", vocabulary: "Term lookup", query: "Query agent", rules: "Guardian rules",
-  guardian: "Guardian AI", query_service: "Query service", fallback: "Word matcher",
+  guardian: "Guardian AI", query_service: "Query service", fallback: "Word matcher", calculator: "Calculator",
 };
 const DOING = { planner: "Reading the question", query: "Writing the filters", guardian: "Looking for privacy risks" };
 const FAILED = {
@@ -16,6 +18,7 @@ function did({ agent, outcome, output, retry_in }) {
   if (outcome === "started") return DOING[agent];
   if (agent === "rules") return outcome === "ok" ? "Allowed" : "Refused";
   if (agent === "query_service") return outcome === "ok" ? "Counted" : "Refused";
+  if (agent === "calculator") return outcome === "ok" ? `Worked out the ${output.difference ? "difference" : "percentage"}` : "Showed no number";
   if (agent === "vocabulary") {
     if (outcome !== "ok") return "Found something the filters can't count";
     return output.flat().every((match) => match.sure) ? "Matched every term to the data" : "Found terms you need to choose";
@@ -34,6 +37,7 @@ function look({ agent, outcome, output }) {
   const guard = agent === "rules" || agent === "guardian";
   if (agent === "guardian" && outcome === "ok" && output.verdicts.some((v) => v.concern !== "none")) return "guard refused";
   if (agent === "rules" || agent === "query_service") return outcome === "ok" ? (guard ? "guard" : "counted") : "guard refused";
+  if (agent === "calculator" && outcome !== "ok") return "guard refused";
   if (outcome !== "ok") return "failed";
   return guard ? "guard" : "";
 }
@@ -69,12 +73,10 @@ export default function Trace({ turn, latest, finished }) {
   const total = (key) => steps.reduce((sum, step) => sum + (step[key] ?? 0), 0);
   const tokens = total("tokens_in") + total("tokens_out");
 
-  function download() {
+  function save() {
     const { question, result } = turn;
     const { trace, ...answer } = result ?? {};
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ question, answer, trace: steps }, null, 2)], { type: "application/json" }));
-    Object.assign(document.createElement("a"), { href: url, download: "trace.json" }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    download("trace.json", "application/json", JSON.stringify({ question, answer, trace: steps }, null, 2));
   }
 
   return (
@@ -83,7 +85,7 @@ export default function Trace({ turn, latest, finished }) {
       <ol>{steps.map((step, i) => (
         <Step key={i} event={step} backup={steps.find((s) => s.agent === step.agent).model !== step.model} />
       ))}</ol>
-      {finished && <button className="quiet" onClick={download}>Download these steps (JSON)</button>}
+      {finished && <button className="quiet" onClick={save}>Download these steps (JSON)</button>}
     </details>
   );
 }

@@ -1,10 +1,7 @@
 import { useEffect, useState } from "react";
 import { history } from "./api.js";
+import { CHECKED, sentence } from "./words.js";
 
-const CHECKED = {
-  rules: "privacy rules", rules_and_ai: "privacy rules and AI", rules_ai_down: "privacy rules (the AI was unavailable)",
-  rules_ai_limit: "privacy rules (no AI checks were left)",
-};
 const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 /** Everything this visitor was told. It is what the guard compares every new answer with. */
@@ -37,7 +34,7 @@ export default function History() {
               <p className="result">
                 {entry.outcome === "counted" ? <><strong>{entry.count.toLocaleString("en")}</strong> patients</> : <strong>Kept private</strong>}
               </p>
-              {entry.reason && <p className="reason">{entry.reason[0].toUpperCase() + entry.reason.slice(1)}.</p>}
+              {entry.reason && <p className="reason">{sentence(entry.reason)}</p>}
               <p className="note"><time dateTime={entry.at}>{when.format(new Date(entry.at))}</time>, checked by {CHECKED[entry.checked_by]}</p>
             </li>
           ))}
