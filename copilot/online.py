@@ -13,7 +13,6 @@ import io
 import json
 import shutil
 import sqlite3
-import sys
 from pathlib import Path
 
 import psycopg
@@ -135,16 +134,30 @@ def load_store(url: str, target: Path) -> Path:
     return target
 
 
+def wrong_address(url: str) -> str | None:
+    """What is wrong with a pasted address, without repeating it."""
+    if not url.startswith(("postgresql://", "postgres://")):
+        return "that is not a database address. It starts with postgresql://"
+    if "." not in url.rpartition("@")[2].partition("/")[0] and "@localhost" not in url:
+        return "that is the Internal Database URL, which only works inside Render. Copy the External one"
+    return None
+
+
 def main() -> None:
-    print("Uploads output/serving.db to the online database.")
-    url = getpass.getpass("Paste the database's External Database URL (it stays hidden): ").strip()
-    try:
-        size = save_store(url, Path(__file__).resolve().parent.parent / "output" / "serving.db")
-    except OnlineError as error:
-        sys.exit(f"Not uploaded: {error}")
-    except psycopg.Error as error:
-        sys.exit(f"Not uploaded: {error}")
-    print(f"Uploaded {size / 2**20:.0f} MB.")
+    print("Uploads output/serving.db to the online database. Ctrl+C stops it.")
+    while True:
+        url = getpass.getpass("Paste the database's External Database URL (it stays hidden), then press Enter: ").strip()
+        # Say so at once: a second paste would show up on the screen.
+        print("Received. Do not paste it again. Uploading, this can take a minute...", flush=True)
+        try:
+            if problem := wrong_address(url):
+                raise OnlineError(problem)
+            size = save_store(url, Path(__file__).resolve().parent.parent / "output" / "serving.db")
+        except (OnlineError, psycopg.Error) as error:
+            print(f"Not uploaded: {error}\nTry again.\n")
+            continue
+        print(f"Uploaded {size / 2**20:.0f} MB.")
+        return
 
 
 if __name__ == "__main__":

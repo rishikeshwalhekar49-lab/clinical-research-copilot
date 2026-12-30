@@ -131,7 +131,7 @@ Good to know:
 
 ```bash
 pip install .                               # needed by copilot/, not by cdp/
-python -m unittest discover -s tests -v     # 177 tests, made-up data and a fake AI, about 4 s
+python -m unittest discover -s tests -v     # 178 tests, made-up data and a fake AI, about 4 s
 ```
 
 15 of them need a real Postgres and are skipped without one. Name an empty test database (its tables are deleted):
