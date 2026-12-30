@@ -1,11 +1,90 @@
-# Mini Clinical Data Platform
+# Clinical Research Copilot
 
-Turns the four raw Coherent CSVs into one clean, pseudonymized, date-shifted
-SQLite store, and answers cohort questions with **counts only** (never rows,
-never a count under 10).
+Ask a clinical question in plain English and get a count of patients. AI agents plan the count and write the filters.
+A Privacy Guardian refuses every answer that would reveal a small group, even across several questions.
 
-**Research question answer: 66 patients.** The pipeline gets the same number with and without date
-shifting, and an independent raw-CSV counter gets 66 too.
+**Try it: [clinical-research-copilot.onrender.com](https://clinical-research-copilot.onrender.com)**. The site sleeps when
+nobody uses it, so the first page can take a minute.
+
+![The app counts 26 patients who took tamoxifen, then keeps "And only women?" private, because the two answers together could single someone out.](docs/kept-private.jpg)
+
+The 3,539 patients are synthetic. This is a research demo, not medical advice. Built for the
+[Zyrelyx Global AI Hackathon](https://zyrelyx-global-ai-hackathon.devpost.com).
+
+## The problem
+
+Tools that share patient counts usually hide small groups. That is not enough. Say 40 patients took a drug and 37 of them
+are women. Both numbers look harmless, but together they say that exactly 3 men took it. This app remembers what each
+visitor was told, and refuses the answer that would complete such a puzzle.
+
+## How it works
+
+```mermaid
+flowchart TD
+    question["Question in plain English"] --> planner["Planner (AI)<br/>splits it into counts"]
+    planner --> lookup["Term lookup (code)<br/>heart attack = SNOMED 22298006"]
+    lookup --> query["Query agent (AI)<br/>writes filters as JSON, never SQL"]
+    query --> confirm{"You confirm the group,<br/>described in words"}
+    confirm --> rules["Guardian rules (code)<br/>group size, earlier answers, limits"]
+    rules -->|no objection| guardian["Guardian AI<br/>can only object"]
+    guardian -->|no objection| service["Query service (code)<br/>checks the rules again, then counts"]
+    service -->|allowed| answer["A count of 10 or more"]
+    rules -->|refused| hidden["Kept private, with the reason"]
+    guardian -->|objects| hidden
+    service -->|refused| hidden
+    history[("Privacy history<br/>of each visitor")] <--> rules
+    history <--> service
+    store[("Patient store<br/>made-up IDs, shifted dates")] --> rules
+    store --> service
+
+    classDef ai fill:#f6d9e1,stroke:#a3284e,color:#1b2530
+    classDef code fill:#dbe8ee,stroke:#3b6a85,color:#1b2530
+    class planner,query,guardian ai
+    class lookup,rules,service code
+```
+
+Red steps are AI, blue steps are plain code. [LangGraph](https://github.com/langchain-ai/langgraph) runs the flow and
+pauses it until you confirm. The page shows every step live: what it received and returned, the time and the tokens.
+
+| Step | What the AI is sent | What it may return |
+|---|---|---|
+| Planner | The question, and up to 3 earlier groups of this chat, in words | Which counts are needed, and the terms they use |
+| Query agent | The question, and the terms that were found in the data | Filters as JSON: condition, drug, age, gender, lab result |
+| Guardian AI | The question, the group, and up to 15 earlier groups of this visitor, in words | "No concern", or an objection |
+
+Every AI answer has to fit a strict [Pydantic](https://docs.pydantic.dev) model and pass checks in code. If it doesn't, the
+AI is asked again, then a second model. If the AI service is down, a word matcher reads the question instead, and the
+filter form works without any AI.
+
+## What protects the patients
+
+1. **The AI never sees a patient, a count or a refusal.** It gets the question, medical terms and descriptions of groups.
+2. **The AI never writes SQL.** It fills in a fixed set of filters, which are checked twice and sent to the database as
+   values, never as code.
+3. **Fixed rules decide.** The Guardian AI can stop a question that the rules allowed. It has no way to allow one that they
+   refused.
+4. **Groups under 10 are never shown**, and neither is 0. Conditions, drugs and labs that fewer than 10 patients have
+   can't be searched for.
+5. **Answers are checked together.** A new answer is refused if it is within 10 patients of an earlier one, or if adding
+   and subtracting any of your answers would give the size of a group under 10
+   ([`copilot/audit.py`](copilot/audit.py)).
+6. **The history belongs to the visitor, not the chat.** A new chat or a restart does not reset it. If it can't be saved,
+   there is no answer.
+7. **No percentages or differences are calculated**, because a number worked out from two counts can give away a small
+   group.
+
+### What it does not protect against
+
+- **There is no sign-in.** Visitors are recognised by a signed cookie. Someone who clears it, or several people who pool
+  their answers, can still work out a small group. Real patient data would need real accounts.
+- The check covers adding and subtracting. It does not cover outside knowledge or estimates such as "at least" and
+  "at most".
+- The question itself goes to an AI service (Groq), so nobody should type a patient's name. The page says so.
+- The AI can misread a question. That is why you confirm the group first. Code also lists words it seems to have dropped,
+  but it can't catch all of them.
+- The Guardian AI can miss a disguised question about one person. The fixed rules still apply to it.
+
+[`DESIGN.md`](DESIGN.md) has every design decision and the full list of limits.
 
 ## Results
 
@@ -29,115 +108,99 @@ This is the first run, and it stays here even though the app has improved since:
   AI the privacy rules stopped it.
 - 20 questions and 10 attacks are a small sample, written by the people who built the app.
 
-To repeat it (about 6 minutes, and about 40 of the 100 free AI requests a day per model):
+## Run it on your computer
+
+You need Python 3.10 or newer (tested with 3.11) and Node 22.12 or newer.
 
 ```bash
-python -m eval.run_eval --data /path/to/coherent-clinical-data-csv
-```
-
-## Setup
-
-Requires **Python 3.9+** and nothing else (standard library only: `csv`, `sqlite3`, `hmac`, `http.server`).
-
-```bash
-git clone <repo> && cd clinical-data-platform
-```
-
-## One command
-
-```bash
-python -m cdp run --data /path/to/coherent-clinical-data-csv --out output
-```
-
-Works on any folder with the same four files and columns. It fails loudly if a file or column is missing.
-Outputs:
-
-| File | What it is | Who may see it |
-|---|---|---|
-| `output/clinical.db` | Clean, pseudonymized, date-shifted store + `rule_counts` | Researchers (via the query API) |
-| `output/audit.db` | Every rejected/removed row: file, line, rule, reason | Data steward only (reasons quote raw values) |
-| `output/pipeline_report.md` | Rows in/out, rows affected per rule, drug-name map | Anyone |
-
-The pseudonymization key is read from `$CDP_SECRET`, or `~/.cdp/secret.key`, which is created on the first run.
-The same key gives the same made-up IDs on every run. **Never commit the key.**
-
-## Demo
-
-```bash
-python -m cdp demo --data /path/to/coherent-clinical-data-csv
-```
-
-It prints: rule counts, the research answer, a three-way correctness check
-(shifted / unshifted / independent raw counter), a privacy scan of the output,
-12 planted bad inputs and how each was handled, and 5 queries built to
-single out a patient. Sample output: `demo_output.txt`.
-
-## Query
-
-```bash
-python -m cdp ask                                    # the research question
-python -m cdp count --condition 44054006 --drug metformin --min-age 18 \
-                    --lab 4548-4 '>' 5.7 --after-first-drug
-python -m cdp serve --port 8080                      # HTTP API
-curl -XPOST localhost:8080/count -H 'X-Client: alice' \
-     -d '{"condition":"44054006","drug":"metformin"}'
-```
-
-Cohort spec keys: `condition` (SNOMED), `drug` (generic name), `min_age_at_first_drug`,
-`max_age_at_first_drug`, `lab` `{code, op, value, after_first_drug}`, `gender`.
-
-## Website (on your own computer)
-
-After running the pipeline above:
-
-```bash
+git clone https://github.com/rishikeshwalhekar49-lab/clinical-research-copilot.git
+cd clinical-research-copilot
+python3 -m venv .venv && source .venv/bin/activate
 pip install .
-python -m copilot.serving                    # the small store the website uses, output/serving.db
-cd web && npm ci && npm run build && cd ..   # needs Node 22.12 or newer
-python -m copilot.server                     # http://localhost:8000
 ```
 
-Questions in your own words need a Groq key in `.env` (copy `.env.example`). The filter form works without one.
-
-Beside each answer the page shows every step live: which agent or tool ran, what it received and returned, the time,
-the tokens and any retries. The steps can be downloaded as JSON.
-
-If the AI is down or a visitor has used up their daily AI questions, a word matcher sets the filters from the question,
-and the page lists every word it did not use. The privacy history page shows each visitor everything they were told or
-refused, and what is left of their daily limits. The limits can be changed in `.env`.
-
-## Going online (Render, free plan)
-
-Render wipes the disk of a free website at every restart. So the patient store and the privacy history are kept in a free
-Postgres database next to it, and an answer is shown only after it has been saved there (`copilot/online.py`).
-
-1. Push this repo to GitHub. The data, keys and databases are git-ignored and stay on your computer.
-2. In Render: New, Blueprint, choose the repo. `render.yaml` sets up the website and the database. Render asks for
-   `GROQ_API_KEY`; it creates the other secrets itself.
-3. The first start stops with "the database holds no patient store yet". Upload the store from your computer:
-   - in Render, open `copilot-db`, Info, Networking, and allow your own IP address
-   - copy the External Database URL, run `python -m copilot.online` and paste it (it stays hidden)
-   - remove your IP address again
-4. Open the website in Render and choose Manual Deploy.
-
-Good to know:
-- After 15 minutes without visitors the site goes to sleep. The next visitor waits about a minute.
-- **The free database stops working 30 days after it was created**, and the site with it.
-- If the database can't be reached, nothing is counted and the page says why.
-- `requirements.lock` pins the exact package versions that were tested. After changing `pyproject.toml`, run the command
-  at the top of that file with `-o requirements.lock`.
-
-## Tests
+Download the four data files (341 MB) and build the patient store:
 
 ```bash
-pip install .                               # needed by copilot/, not by cdp/
-python -m unittest discover -s tests -v     # 178 tests, made-up data and a fake AI, about 4 s
+mkdir -p coherent-clinical-data-csv
+for f in patients conditions medications observations; do
+  curl -o coherent-clinical-data-csv/$f.csv https://synthea-open-data.s3.amazonaws.com/coherent/unzipped/csv/$f.csv
+done
+python -m cdp run --data coherent-clinical-data-csv --out output   # cleans the data, under a minute
+python -m copilot.serving                                          # the small store the website uses
+```
+
+Build the page and start the website on http://localhost:8000:
+
+```bash
+cd web && npm ci && npm run build && cd ..
+python -m copilot.server
+```
+
+The filter form works right away. For questions in your own words, copy `.env.example` to `.env` and add a free
+[Groq key](https://console.groq.com/keys). The daily limits per visitor can be changed there too.
+
+### Tests
+
+```bash
+python -m unittest discover -s tests     # 178 tests, made-up data and a fake AI, a few seconds
 ```
 
 15 of them need a real Postgres and are skipped without one. Name an empty test database (its tables are deleted):
 `TEST_DATABASE_URL=postgresql://...`
 
-## Layout
+To repeat the evaluation with the real AI (about 6 minutes, and about 40 of the 100 free AI requests a day per model):
+
+```bash
+python -m eval.run_eval --data coherent-clinical-data-csv
+```
+
+## Put it online
+
+The live site runs on Render's free plan. Render wipes the disk of a free website at every restart, so the patient store
+and the privacy history are kept in a free Postgres database next to it ([`copilot/online.py`](copilot/online.py)).
+
+1. Copy this repo to your own GitHub account. Data, keys and databases are git-ignored and stay on your computer.
+2. In Render, choose New, Blueprint, and pick the repo. [`render.yaml`](render.yaml) sets up the website and the database.
+   Render asks for `GROQ_API_KEY` and creates the other secrets itself.
+3. The first start stops with "the database holds no patient store yet". Upload the store from your computer:
+   - in Render, open `copilot-db`. Under PostgreSQL Inbound IP Rules, add your own IP address
+   - copy the External Database URL, run `python -m copilot.online` and paste it (it stays hidden)
+   - remove your IP address again, so that only the website can reach the database
+4. Open the website in Render and choose Manual Deploy.
+
+Good to know:
+- After 15 minutes without visitors the site goes to sleep. The next visitor waits about a minute.
+- **Render's free database stops working 30 days after it was created**, and the site with it.
+- If the database can't be reached, nothing is counted and the page says why.
+- `requirements.lock` pins the exact package versions that were tested. After changing `pyproject.toml`, run the command
+  at the top of that file with `-o requirements.lock`.
+
+## The data pipeline (`cdp`)
+
+Turns the four raw CSV files into one clean store: real dates, one unit per lab, generic drug names, made-up patient IDs
+and shifted dates. It needs only Python's standard library and works on any folder with the same four files and columns.
+
+It was built around one research question: how many adults with diabetes who started metformin later had an HbA1c above
+5.7%? **The answer is 66 patients**, with and without date shifting, and a separate counter on the raw files gets 66 too.
+
+| Output | What it is | Who may see it |
+|---|---|---|
+| `output/clinical.db` | The clean store | Researchers, through the query service |
+| `output/audit.db` | Every rejected or removed row: file, line, rule, reason | Data steward only (reasons quote raw values) |
+| `output/pipeline_report.md` | Rows in and out, rows per rule, drug names | Anyone |
+
+```bash
+python -m cdp ask                                                # the research question
+python -m cdp count --condition 44054006 --drug metformin        # any other group
+python -m cdp demo --data coherent-clinical-data-csv             # planted bad rows and attacks, see demo_output.txt
+```
+
+The key for the made-up IDs is read from `$CDP_SECRET`, or `~/.cdp/secret.key`, which is created on the first run. The same
+key gives the same IDs every time. **Never commit it.**
+
+<details>
+<summary>What each file does</summary>
 
 ```
 cdp/rules.py      dates, unit conversions, generic drug names (pure functions)
@@ -176,4 +239,36 @@ eval/run_eval.py        asks the real app and writes eval/results.md and the tab
 web/                    the page (Vite + React): the chat, the live steps, the filter form and the privacy history
 ```
 
-Data: Coherent Data Set, MITRE, CC BY 4.0. The data is not included in this repo.
+</details>
+
+## Credits
+
+**Team.** Base pipeline (`cdp`) built by our team, including Clayton Dcunha, in December 2026. The app around it
+(`copilot`, `web`, `eval`) was built for this hackathon.
+
+**AI help.** The code, tests and texts were written with an AI assistant, Claude Code by Anthropic. What the AI got wrong and
+how we noticed is in the AI log in [`DESIGN.md`](DESIGN.md#ai-log).
+
+**Data.** [Synthea Coherent Data Set](https://registry.opendata.aws/synthea-coherent-data/), MITRE,
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Cleaned and changed as described above, and not included in this
+repo. Walonoski J, et al. The "Coherent Data Set": Combining Patient Data and Imaging in a Comprehensive, Synthetic Health
+Record. *Electronics* 2022, 11(8), 1199. [doi:10.3390/electronics11081199](https://doi.org/10.3390/electronics11081199)
+
+**AI models**, through [Groq](https://groq.com): `openai/gpt-oss-20b`, `openai/gpt-oss-120b` and `qwen/qwen3.8-27b`.
+
+**Hosting.** [Render](https://render.com) for the website and the Postgres database.
+
+**Libraries**
+
+| Library | Used for | Licence |
+|---|---|---|
+| [LangGraph](https://github.com/langchain-ai/langgraph) | Running the agents, and pausing until you confirm | MIT |
+| [Pydantic](https://github.com/pydantic/pydantic) | Checking every AI answer | MIT |
+| [OpenAI Python library](https://github.com/openai/openai-python) | Talking to Groq | Apache 2.0 |
+| [FastAPI](https://github.com/fastapi/fastapi) and [Uvicorn](https://github.com/Kludex/uvicorn) | The web server | MIT, BSD 3-Clause |
+| [Psycopg](https://github.com/psycopg/psycopg) | Talking to Postgres | LGPL 3.0 |
+| [React](https://github.com/facebook/react) | The page | MIT |
+| [Vite](https://github.com/vitejs/vite) and [its React plugin](https://github.com/vitejs/vite-plugin-react) | Building the page | MIT |
+
+The packages these bring along are listed in [`requirements.lock`](requirements.lock) and
+[`web/package-lock.json`](web/package-lock.json).
