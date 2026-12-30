@@ -14,7 +14,7 @@ const plural = (n, word) => `${n.toLocaleString("en")} ${word}${n === 1 ? "" : "
 const seconds = (ms) => (ms < 1 ? "under 1 ms" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
 
 /** What one step did, in plain words. */
-function did({ agent, outcome, output, retry_in }) {
+function did({ agent, tool, outcome, output, retry_in }) {
   if (outcome === "started") return DOING[agent];
   if (agent === "rules") return outcome === "ok" ? "Allowed" : "Refused";
   if (agent === "query_service") return outcome === "ok" ? "Counted" : "Refused";
@@ -23,6 +23,7 @@ function did({ agent, outcome, output, retry_in }) {
     if (outcome !== "ok") return "Found something the filters can't count";
     return output.flat().every((match) => match.sure) ? "Matched every term to the data" : "Found terms you need to choose";
   }
+  if (tool === "saved_filters") return "Used the filters the AI wrote earlier";
   if (agent === "fallback") return outcome === "ok" ? "Set the filters without AI" : "Couldn't read the question without AI";
   if (outcome !== "ok") {
     return (FAILED[outcome] ?? "The AI service had an error") + (retry_in ? `, trying again in ${retry_in} s` : "");
@@ -49,7 +50,7 @@ function Json({ title, value }) {
 function Step({ event, backup }) {
   const { agent, model, tool, input, output, problem, ms, tokens_in, tokens_out, outcome } = event;
   const facts = [backup && "backup model", ms !== undefined && seconds(ms), tokens_in !== undefined && plural(tokens_in + tokens_out, "token")];
-  const line = <><b>{WHO[agent]}</b> <small>{facts.filter(Boolean).join(", ")}</small> <span>{did(event)}</span></>;
+  const line = <><b>{tool === "saved_filters" ? "Saved example" : WHO[agent]}</b> <small>{facts.filter(Boolean).join(", ")}</small> <span>{did(event)}</span></>;
   return (
     <li className={look(event)}>
       {outcome === "started" ? <div className="line">{line}</div> : (
@@ -74,7 +75,7 @@ export default function Trace({ turn, latest, finished }) {
   const tokens = total("tokens_in") + total("tokens_out");
 
   function save() {
-    const { question, result } = turn;
+    const { question = turn.title, result } = turn;
     const { trace, ...answer } = result ?? {};
     download("trace.json", "application/json", JSON.stringify({ question, answer, trace: steps }, null, 2));
   }

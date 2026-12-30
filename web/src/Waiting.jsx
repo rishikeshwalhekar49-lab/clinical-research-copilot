@@ -17,7 +17,11 @@ export default function Waiting({ asked, busy, onReply, onEdit }) {
       </h3>
 
       {asked.no_ai && (
-        <p>The AI couldn't read this ({asked.no_ai}), so the filters were set from the words in your question. Check them closely.</p>
+        <p>
+          {asked.saved
+            ? `The AI isn't available (${asked.no_ai}). For this example, the filters that it wrote earlier are used.`
+            : `The AI couldn't read this (${asked.no_ai}), so the filters were set from the words in your question. Check them closely.`}
+        </p>
       )}
 
       {choosing && asked.choices.map((choice, i) => (

@@ -7,12 +7,6 @@ import { run, start } from "./api.js";
 import { download } from "./download.js";
 import { inReport, report } from "./report.js";
 
-const EXAMPLES = [
-  "How many adults with diabetes who started metformin later had an HbA1c above 5.7%?",
-  "How many women have had a heart attack?",
-  "Compare men and women who took lisinopril.",
-  "What share of patients with diabetes took metformin?",
-];
 const COUNTING = "Checking privacy and counting…";
 
 export default function App() {
@@ -67,6 +61,10 @@ export default function App() {
     add({ question: text, doing: "Reading your question…" }, "ask", { chat: chat.id, question: text });
   }
   const count = (spec) => add({ doing: COUNTING }, "count", { spec });
+  function attack({ step, say, new_chat }) {
+    if (new_chat) setChat({ id: crypto.randomUUID() });
+    add({ title: say, doing: COUNTING }, "attack", { step });
+  }
   function reply(turn, answer) {
     const doing = answer.cancel ? "Cancelling…" : answer.codes ? "Setting the filters…" : COUNTING;
     change(turn.key, () => ({ busy: true, error: "", doing }));
@@ -112,7 +110,7 @@ export default function App() {
           <ol className="turns" aria-label="Questions and answers">
             {turns.map((turn, i) => (
               <Turn key={turn.key} turn={turn} latest={i === turns.length - 1} busy={busy}
-                onReply={(answer) => reply(turn, answer)} onEdit={(spec) => edit(turn, spec)} onCount={count} />
+                onReply={(answer) => reply(turn, answer)} onEdit={(spec) => edit(turn, spec)} onCount={count} onAttack={attack} />
             ))}
           </ol>
         )}
@@ -131,7 +129,7 @@ export default function App() {
             <div hidden={byFilters}>
               {turns.length === 0 && (
                 <ul className="examples">
-                  {EXAMPLES.map((text) => (
+                  {info.examples.map((text) => (
                     <li key={text}><button className="quiet" onClick={() => ask(text)}>{text}</button></li>
                   ))}
                 </ul>
@@ -165,6 +163,12 @@ export default function App() {
                 Smaller groups are kept private. So is any answer that, together with your earlier ones, would reveal
                 a small group.
               </p>
+              {info.attack && (
+                <div className="dare">
+                  <button className="plain" onClick={() => attack(info.attack)}>Try to break it</button>
+                  <p className="note">A real attack on small groups, step by step. It needs no AI.</p>
+                </div>
+              )}
             </div>
           </div>
         )}

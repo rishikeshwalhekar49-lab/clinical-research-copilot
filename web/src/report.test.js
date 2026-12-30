@@ -32,6 +32,15 @@ test("what the question asked and the count leaves out", () => {
   assert.match(text, /read without AI, because the AI is down/);
 });
 
+test("a saved example and a step of the attack say what they are", () => {
+  const text = make(done([whole], { no_ai: "the AI is down", saved: true }),
+    { ...done([hidden], { attack: { why: "Everyone minus the women.", next: null } }), question: undefined, title: "Now count only the women" });
+  assert.match(text, /The AI was not available \(the AI is down\)\. For this example question, the filters that it wrote earlier were used\./);
+  assert.doesNotMatch(text, /read without AI/);
+  assert.match(text, /## 2\. Now count only the women\n/);
+  assert.match(text, /- Step of the example attack\. Everyone minus the women\./);
+});
+
 test("a question can't add its own headings, tables, links or HTML", () => {
   const text = make({ ...done([whole]), question: "x\n# Fake | <img src=x> [a](http://b) `c`" });
   assert.match(text, /## 1\. x \\# Fake \\\| \\<img src=x\\> \\\[a\\\]\(http:\/\/b\) \\`c\\`/);

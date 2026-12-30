@@ -55,8 +55,11 @@ works out the percentages and differences, and writes the report you can downloa
 | Guardian AI | The question, the group, and up to 15 earlier groups of this visitor, in words | "No concern", or an objection |
 
 Every AI answer has to fit a strict [Pydantic](https://docs.pydantic.dev) model and pass checks in code. If it doesn't, the
-AI is asked again, then a second model. If the AI service is down, a word matcher reads the question instead, and the
-filter form works without any AI.
+AI is asked again, then a second model. If the AI service is down, a word matcher reads the question instead, the example
+questions use filters that the AI wrote for them earlier, and the filter form works without any AI.
+
+**Try to break it:** this button on the start page runs two real attacks step by step, without AI
+([`copilot/examples.py`](copilot/examples.py)). In the second one, no two answers give anything away, but all three would.
 
 ## What protects the patients
 
@@ -149,7 +152,7 @@ The filter form works right away. For questions in your own words, copy `.env.ex
 ### Tests
 
 ```bash
-python -m unittest discover -s tests     # 200 tests, made-up data and a fake AI, a few seconds
+python -m unittest discover -s tests     # 212 tests, made-up data and a fake AI, a few seconds
 npm --prefix web test                    # 5 tests of the report
 ```
 
@@ -229,6 +232,7 @@ copilot/synonyms.py     everyday words and brand names for vocabulary terms
 copilot/llm.py          one checked JSON answer from a model, with retries and a fallback model
 copilot/agents.py       the Planner and the Query agent: prompts, schemas and checks
 copilot/fallback.py     reads a question without any AI
+copilot/examples.py     the example questions, and the attack behind "Try to break it"
 copilot/describe.py     a filter spec in words, and what a question asked that it leaves out
 copilot/compare.py      percentages and differences between the groups of one question
 copilot/guardian.py     the Privacy Guardian: rules, then an AI that can only object; safer alternatives

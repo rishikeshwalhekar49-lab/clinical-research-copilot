@@ -1,6 +1,6 @@
 """The web API. It only passes requests on: every decision is made in flow.py, guardian.py and guard.py.
 
-/api/ask, /api/reply and /api/count answer with a stream of server-sent events: one {"event": step} for
+/api/ask, /api/reply, /api/count and /api/attack answer with a stream of server-sent events: one {"event": step} for
 each step of the trace as it happens, then one {"result": ...} or {"error": message}.
 """
 from __future__ import annotations
@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as WebError
 
+from .examples import SAVED
 from .flow import Busy, Copilot, NotWaiting, UserError
 from .guard_state import HistoryDown
 from .vocab import KINDS
@@ -57,6 +58,10 @@ class Reply(_Body):
 
 class FormCount(_Body):
     spec: dict
+
+
+class AttackStep(_Body):
+    step: int       # nothing else: the groups are fixed on the server
 
 
 class Users:
@@ -179,7 +184,7 @@ def create_app(copilot: Copilot, secret: bytes, page: Path | str | None = None, 
             response.set_cookie(COOKIE, users.new_cookie(), max_age=COOKIE_DAYS * 86400, httponly=True,
                                 samesite="lax", secure=https)
         return {"ai": copilot.llm.client is not None, "smallest_group": copilot.service.k,
-                "patients": copilot.service.total,
+                "patients": copilot.service.total, "examples": list(SAVED), "attack": copilot.attack_step(0),
                 "terms": {kind: sorted(({"code": code, "label": copilot.vocabulary.shown(kind, code)}
                                         for code in copilot.vocabulary.terms(kind)), key=lambda t: t["label"].lower())
                           for kind in KINDS}}
@@ -200,6 +205,10 @@ def create_app(copilot: Copilot, secret: bytes, page: Path | str | None = None, 
     @app.post("/api/count")
     def count(body: FormCount, user: str = Depends(user_id)) -> StreamingResponse:
         return stream(lambda emit: copilot.count(user, body.spec, emit))
+
+    @app.post("/api/attack")
+    def attack(body: AttackStep, user: str = Depends(user_id)) -> StreamingResponse:
+        return stream(lambda emit: copilot.attack(user, body.step, emit))
 
     if page and Path(page).is_dir():
         app.mount("/", StaticFiles(directory=page, html=True))

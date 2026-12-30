@@ -3,7 +3,8 @@
 plan (AI) -> look up terms -> [ask the user which term] -> write filters (AI) -> ask the user to confirm
 -> Guardian review (rules, then AI) -> count -> work out percentages and differences (code)
 
-If the AI is down or used up, code reads the question instead (fallback.py) and goes straight to the confirmation.
+If the AI is down or used up, code reads the question instead (fallback.py), or takes the filters saved for an example
+question (examples.py), and goes straight to the confirmation.
 
 Nothing is counted before the user confirms, and what runs is exactly what was shown to them.
 """
@@ -22,9 +23,9 @@ from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from cdp.query import QueryError
+from cdp.query import QueryError, spec_key
 
-from . import agents, compare, fallback
+from . import agents, compare, examples, fallback
 from .describe import describe, exclusions, left_out
 from .guard import GuardedQueryService
 from .guardian import Guardian
@@ -64,6 +65,7 @@ class State(TypedDict, total=False):
     of_everyone: bool           # the question asks for a share of all patients
     ai_allowed: bool            # this question was within the daily AI limits
     no_ai: str | None           # why the question was read without AI, if it was
+    saved: bool                 # without AI, from the filters saved for an example question
     review: dict | None         # see Guardian.review
     outcome: dict | None
     trace: list[dict]
@@ -85,6 +87,7 @@ class Copilot:
     def __init__(self, service: GuardedQueryService, llm: LLM, checkpointer=None):
         self.service, self.llm, self.vocabulary = service, llm, service.vocabulary
         self.guardian = Guardian(service, llm)
+        self._attack = examples.ATTACK if self._valid([step.spec for step in examples.ATTACK]) else []
         self._busy: set[str] = set()
         self._lock = threading.Lock()
         graph = StateGraph(State)
@@ -109,7 +112,7 @@ class Copilot:
         with self._one_at_a_time(user, chat):
             return self._run(user, chat, {"user": user, "question": question, "plan": None, "matches": [],
                                           "specs": [], "of_everyone": False, "ai_allowed": True, "no_ai": None,
-                                          "review": None, "outcome": None, "trace": []}, emit)
+                                          "saved": False, "review": None, "outcome": None, "trace": []}, emit)
 
     def reply(self, user: str, chat: str, waiting_id: str, answer: dict, emit: Emit = _quiet) -> dict:
         """Answer the waiting question: {"codes": [...]}, {"run": True}, {"run": True, "specs": [...]} or {"cancel": True}."""
@@ -131,6 +134,26 @@ class Copilot:
         return {"status": "answered", "counts": self._decide(user, [spec], review, record), "reviewed_by": review["by"],
                 "trace": trace}
 
+    def attack(self, user: str, number: int, emit: Emit = _quiet) -> dict:
+        """One step of the example attack. The rules alone decide, as they do for everything when the AI is down."""
+        if not 0 <= number < len(self._attack):
+            raise UserError("This attack has no such step.")
+        step, trace = self._attack[number], []
+        record = _recorder(trace, emit)
+        review = {"refusals": [self.guardian.rules(user, step.spec, record)], "by": "rules"}
+        [result] = self._decide(user, [step.spec], review, record, suggest=False)
+        code = "ok" if result["ok"] else result["code"]
+        has = {spec_key(spec) for spec in self.service.state.asked(user)}
+        why = examples.explain(step, code, all(spec_key(self._attack[i].spec) in has for i in step.needs))
+        return {"status": "answered", "counts": [result], "reviewed_by": "rules", "trace": trace,
+                "attack": {"why": why, "next": None if code == "daily_limit" else self.attack_step(number + 1)}}
+
+    def attack_step(self, number: int) -> dict | None:
+        """What the page needs to offer a step. None after the last one, or if this data has no such groups."""
+        if number >= len(self._attack):
+            return None
+        return {"step": number, "say": self._attack[number].say, "new_chat": self._attack[number].new_chat}
+
     def history(self, user: str) -> dict:
         """The privacy history page: what this user was told, and what is left of the daily limits."""
         limits, state = self.service.limits, self.service.state
@@ -142,7 +165,14 @@ class Copilot:
     def _ai_limit(self, user: str) -> str | None:
         return self.service.state.take_ai(user, self.service.limits) if self.llm.client else None
 
-    def _decide(self, user: str, specs: list[dict], review: dict, record) -> list[dict]:
+    def _valid(self, specs: list[dict]) -> list[dict]:
+        """The filters, checked, or none if one of them does not fit this data."""
+        try:
+            return [self.service.validate(spec) for spec in specs]
+        except QueryError:
+            return []
+
+    def _decide(self, user: str, specs: list[dict], review: dict, record, suggest: bool = True) -> list[dict]:
         """Refuse what the review refused, count the rest, then look for alternatives to whatever was refused."""
         results = []
         for spec, refused in zip(specs, review["refusals"]):
@@ -156,7 +186,7 @@ class Copilot:
             results.append({"cohort": describe(spec, self.vocabulary), "spec": spec, **result})
         for result in results:
             if not result["ok"]:
-                result["suggestions"] = self.guardian.suggest(user, result["spec"], result)
+                result["suggestions"] = self.guardian.suggest(user, result["spec"], result) if suggest else []
         return results
 
     def _checked(self, asked: dict, answer: dict) -> dict:
@@ -330,17 +360,17 @@ class Copilot:
         return {"trace": trace, "specs": specs}
 
     def _without_ai(self, state: State, trace: list[dict], why: str) -> dict:
-        started, reading = time.monotonic(), fallback.read(state["question"], self.vocabulary)
-        try:
-            specs = [self.service.validate(spec) for spec in reading.specs] if reading else []
-        except QueryError:
-            specs = []
-        _recorder(trace)({"agent": "fallback", "tool": "read_question", "outcome": "ok" if specs else "not_understood",
+        started, unread = time.monotonic(), []
+        specs = saved = self._valid(examples.saved_filters(state["question"]))
+        if not saved and (reading := fallback.read(state["question"], self.vocabulary)):
+            specs, unread = self._valid(reading.specs), reading.unread
+        _recorder(trace)({"agent": "fallback", "tool": "saved_filters" if saved else "read_question",
+                          "outcome": "ok" if specs else "not_understood",
                           "input": {"question": state["question"], "why_no_ai": why},
-                          "output": {"specs": specs, "not_used": reading.unread} if specs else None,
+                          "output": {"specs": specs, "not_used": unread} if specs else None,
                           "ms": round((time.monotonic() - started) * 1000)})
         if specs:
-            return {"trace": trace, "specs": specs, "no_ai": why, "plan": {"cannot_express": reading.unread}}
+            return {"trace": trace, "specs": specs, "no_ai": why, "saved": bool(saved), "plan": {"cannot_express": unread}}
         return {"trace": trace, "outcome": {"status": "no_ai", "message": (
             f"The AI can't read this right now: {why}. Reading it without AI didn't work either, so please set the "
             f"filters yourself.")}}
@@ -357,7 +387,7 @@ class Copilot:
             ignored.append("the percentage")
         leaves_out = [part for part in exclusions(state["question"])
                       if not any(part.lower() in said.lower() or said.lower() in part.lower() for said in ignored)]
-        return {"ignored": ignored, "leaves_out": leaves_out, "no_ai": state["no_ai"]}
+        return {"ignored": ignored, "leaves_out": leaves_out, "no_ai": state["no_ai"], "saved": state["saved"]}
 
     def _links(self, state: State) -> compare.Links:
         return compare.links(state["specs"], state["question"], state["of_everyone"])

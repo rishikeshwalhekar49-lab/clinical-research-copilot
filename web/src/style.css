@@ -103,6 +103,8 @@ button.plain:hover { background: var(--floor); }
 button.plain:disabled { color: var(--muted); }
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; }
 .examples { display: grid; }
+.attack { display: grid; gap: 1rem; max-width: 60ch; }
+.dare { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.25rem; margin-top: 1rem; }
 
 .note { color: var(--muted); font-size: 0.9375rem; }
 .warning { padding: 0.65rem 0.9rem; background: #fdf0c8; }
@@ -142,6 +144,7 @@ button.plain:disabled { color: var(--muted); }
 
 .legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 2rem clamp(1.5rem, 4vw, 3.5rem); }
 .legend p { max-width: 50ch; margin-top: 0.75rem; }
+.legend .dare p { margin-top: 0; }
 
 @media (max-width: 56rem) {
   .turn { grid-template-columns: minmax(0, 1fr); }

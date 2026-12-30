@@ -72,6 +72,15 @@ its own. A difference between two separate groups is shown from 10 up.
 **The report** is put together in the browser from what the page already showed, so it can't hold anything more. The plan had an
 AI writing it. We left that out: an AI would have to see the counts, and could add things nobody counted.
 
+**Example questions without AI** (`copilot/examples.py`). The free AI allowance can run out while someone tries the site. The
+four examples on the start page then use the filters that the AI wrote for them in a published run, and the page says so. A
+test compares them with that run. The live AI still goes first whenever it is there.
+
+**"Try to break it"** (`copilot/examples.py`) runs a fixed list of groups through the same rules and the same history as any other
+question. The page can only send the number of a step. If it could send its own groups, this would be a way around the
+Guardian's AI review. Each explanation is shown only if the step went as expected and the visitor really has the numbers it
+talks about, because earlier questions can change what is kept private.
+
 ## Limits and what we left out
 - Percentages work only between groups of the same question, up to four groups. The word matcher used without AI doesn't read them; the page then lists "the percentage" as not included.
 - The guard is saved to `guard_log.json` beside the database, so it holds across CLI calls and restarts, but it is keyed by client name: a new name starts fresh. It compares pairs only. The multi-user service in `copilot/` adds a check over three or more answers (`copilot/audit.py`) and keeps the history in SQLite.

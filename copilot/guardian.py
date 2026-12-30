@@ -61,7 +61,7 @@ class Guardian:
         """{"refusals": one refusal or None per validated spec, "by": who checked: "rules", "rules_and_ai",
         "rules_ai_down" or "rules_ai_limit"}. None means no objection so far: the count is still decided by
         QueryService.count()."""
-        refusals = [self._rules(user, spec, record) for spec in specs]
+        refusals = [self.rules(user, spec, record) for spec in specs]
         earlier = self.service.state.asked(user)
         known = {spec_key(spec) for spec in earlier}
         # A repeated answer tells nothing new. A first pick from the form has no wording and no pattern to judge.
@@ -97,7 +97,7 @@ class Guardian:
                 refusals[i] = self.service.veto(specs[i], user, REASONS[verdict.concern])
         return {"refusals": refusals, "by": "rules_and_ai"}
 
-    def _rules(self, user: str, spec: dict, record: Callable[[dict], None]) -> dict | None:
+    def rules(self, user: str, spec: dict, record: Callable[[dict], None]) -> dict | None:
         started = time.monotonic()
         result = self.service.check(spec, user)
         record({"agent": "rules", "tool": "check", "outcome": "ok" if result["ok"] else result["code"], "input": spec,

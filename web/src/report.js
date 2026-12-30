@@ -6,9 +6,9 @@ const number = (n) => n.toLocaleString("en");
 
 export const inReport = ({ busy, result }) => !busy && Boolean(result?.message || (result?.status === "answered" && result.counts));
 
-function answer({ question, result, steps }, i) {
-  const { counts, difference, message, ignored = [], leaves_out = [], no_ai } = result;
-  const title = `## ${i + 1}. ${question ? plain(question) : "Counted with the filter form"}`;
+function answer({ question, title: step, result, steps }, i) {
+  const { counts, difference, message, ignored = [], leaves_out = [], no_ai, saved, attack } = result;
+  const title = `## ${i + 1}. ${question ?? step ? plain(question ?? step) : "Counted with the filter form"}`;
   if (!counts) return [title, `Not counted. ${plain(message)}`];
 
   const shown = ({ ok, count, code }) => (ok ? number(count) : code === "daily_limit" ? "Not counted" : "Kept private");
@@ -19,7 +19,9 @@ function answer({ question, result, steps }, i) {
     ...counts.filter(({ ok }) => !ok).map(({ cohort, reason }) => `${plain(cohort)}: ${plain(sentence(reason))}`),
     ignored.length > 0 && `Not included from the question: ${ignored.map(plain).join("; ")}.`,
     leaves_out.length > 0 && `The question says “${leaves_out.map(plain).join("” and “")}”. The counts are of the groups exactly as described above.`,
-    no_ai && `The question was read without AI, because ${plain(no_ai)}.`,
+    no_ai && (saved ? `The AI was not available (${plain(no_ai)}). For this example question, the filters that it wrote earlier were used.`
+      : `The question was read without AI, because ${plain(no_ai)}.`),
+    attack && `Step of the example attack. ${plain(attack.why)}`,
   ].filter(Boolean);
   const models = [...new Set(steps.filter(({ model, outcome }) => model && outcome === "ok").map(({ model }) => model))];
   return [
