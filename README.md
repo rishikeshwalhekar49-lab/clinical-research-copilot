@@ -20,22 +20,23 @@ visitor was told, and refuses the answer that would complete such a puzzle.
 ## How it works
 
 ```mermaid
-flowchart TD
-    question["Question in plain English"] --> planner["Planner (AI)<br/>splits it into counts"]
-    planner --> lookup["Term lookup (code)<br/>heart attack = SNOMED 22298006"]
-    lookup --> query["Query agent (AI)<br/>writes filters as JSON, never SQL"]
-    query --> confirm{"You confirm the group,<br/>described in words"}
-    confirm --> rules["Guardian rules (code)<br/>group size, earlier answers, limits"]
-    rules -->|no objection| guardian["Guardian AI<br/>can only object"]
-    guardian -->|no objection| service["Query service (code)<br/>checks the rules again, then counts"]
-    service -->|allowed| answer["A count of 10 or more"]
-    rules -->|refused| hidden["Kept private, with the reason"]
-    guardian -->|objects| hidden
-    service -->|refused| hidden
-    history[("Privacy history<br/>of each visitor")] <--> rules
-    history <--> service
-    store[("Patient store<br/>made-up IDs, shifted dates")] --> rules
-    store --> service
+flowchart TB
+    subgraph read["1. Understand the question"]
+        direction LR
+        question["Question in<br/>plain English"] --> planner["Planner (AI)<br/>splits it into<br/>counts"]
+        planner --> lookup["Term lookup<br/>finds the<br/>medical codes"]
+        lookup --> query["Query agent (AI)<br/>writes filters,<br/>never SQL"]
+        query --> confirm["You confirm<br/>the group"]
+    end
+    subgraph decide["2. Protect, then count"]
+        direction LR
+        store[("Patient store<br/>and what you<br/>were told before")] --> rules["Guardian rules<br/>group size and<br/>earlier answers"]
+        rules --> guardian["Guardian AI<br/>can only<br/>object"]
+        guardian --> service["Query service<br/>checks the rules<br/>again, counts"]
+    end
+    read --> decide
+    decide -->|all agree| answer["A count of<br/>10 or more"]
+    decide -->|any of them refuses| hidden["Kept private,<br/>with the reason"]
 
     classDef ai fill:#f6d9e1,stroke:#a3284e,color:#1b2530
     classDef code fill:#dbe8ee,stroke:#3b6a85,color:#1b2530
@@ -43,7 +44,7 @@ flowchart TD
     class lookup,rules,service code
 ```
 
-Red steps are AI, blue steps are plain code. [LangGraph](https://github.com/langchain-ai/langgraph) runs the flow and
+Pink steps are AI, blue steps are plain code. [LangGraph](https://github.com/langchain-ai/langgraph) runs the flow and
 pauses it until you confirm. The page shows every step live: what it received and returned, the time and the tokens.
 
 | Step | What the AI is sent | What it may return |
