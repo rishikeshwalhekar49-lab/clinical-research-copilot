@@ -297,13 +297,14 @@ class SettingsTests(unittest.TestCase):
     def test_the_upload_asks_again_until_it_works(self):
         inside = "postgresql://ana:secret-pw@dpg-x-a/db"
         outside = "postgresql://ana:secret-pw@dpg-x-a.oregon-postgres.render.com/db"
-        with mock.patch("getpass.getpass", side_effect=["", "hello", inside, outside, f" {outside} "]), \
-                mock.patch.object(online, "save_store", side_effect=[psycopg.OperationalError("no route"), 14 * 2**20]) as save, \
+        with mock.patch("getpass.getpass", side_effect=["", "hello", inside, outside + outside, outside, f" {outside} "]), \
+                mock.patch.object(online, "save_store", side_effect=[psycopg.OperationalError("no route for secret-pw"), 14 * 2**20]) as save, \
                 mock.patch("builtins.print") as shown:
             online.main()
         self.assertEqual([call.args[0] for call in save.call_args_list], [outside, outside], "a wrong address is never tried")
         text = " ".join(str(call.args[0]) for call in shown.call_args_list)
-        for expected in ("not a database address", "Internal Database URL", "no route", "Uploaded 14 MB."):
+        for expected in ("not a database address", "Internal Database URL", "pasted more than once", "no route for [hidden]",
+                         "Uploaded 14 MB."):
             self.assertIn(expected, text)
         self.assertNotIn("secret-pw", text)
 

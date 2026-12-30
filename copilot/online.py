@@ -138,6 +138,8 @@ def wrong_address(url: str) -> str | None:
     """What is wrong with a pasted address, without repeating it."""
     if not url.startswith(("postgresql://", "postgres://")):
         return "that is not a database address. It starts with postgresql://"
+    if url.count("://") > 1:        # Postgres would take the second copy for a name, and quote it with the password
+        return "the address was pasted more than once"
     if "." not in url.rpartition("@")[2].partition("/")[0] and "@localhost" not in url:
         return "that is the Internal Database URL, which only works inside Render. Copy the External one"
     return None
@@ -154,7 +156,9 @@ def main() -> None:
                 raise OnlineError(problem)
             size = save_store(url, Path(__file__).resolve().parent.parent / "output" / "serving.db")
         except (OnlineError, psycopg.Error) as error:
-            print(f"Not uploaded: {error}\nTry again.\n")
+            password = url.rpartition("@")[0].rpartition(":")[2]
+            reason = str(error).replace(password, "[hidden]") if password else str(error)
+            print(f"Not uploaded: {reason}\nTry again.\n")
             continue
         print(f"Uploaded {size / 2**20:.0f} MB.")
         return
